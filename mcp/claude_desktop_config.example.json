@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "stt": {
+      "command": "/Users/you/.local/share/stt/.venv/bin/python",
+      "args": ["/Users/you/.local/share/stt/server.py"]
+    }
+  }
+}

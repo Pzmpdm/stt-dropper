@@ -1,0 +1,6 @@
+# ~/.codex/config.toml
+[mcp_servers.stt]
+command = "/Users/you/.local/share/stt/.venv/bin/python"
+args = ["/Users/you/.local/share/stt/server.py"]
+startup_timeout_sec = 60
+tool_timeout_sec = 600.0

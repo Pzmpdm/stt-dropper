@@ -6,7 +6,7 @@ Engines are the ones measured in this machine's benchmark:
   whisper     whisper.cpp large-v3-turbo q5_0 (Metal, long files, no punctuation on this build)
   qwen        Qwen3-ASR 0.6B 8bit via mlx-audio (best terms/punctuation, ~3 s cold load)
 """
-import json, os, re, subprocess, sys, tempfile, time, wave
+import json, os, re, shutil, subprocess, sys, tempfile, time, wave
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -18,8 +18,8 @@ WHISPER_CLI = Path(os.environ.get("STT_WHISPER_CLI", STT_ROOT / "whisper/bin/whi
 WHISPER_MODEL = Path(os.environ.get("STT_WHISPER_MODEL", STT_ROOT / "whisper/ggml-large-v3-turbo-q5_0.bin"))
 SV_DIR = Path(os.environ.get("STT_SENSEVOICE_DIR", STT_ROOT / "sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"))
 QWEN_DIR = Path(os.environ.get("STT_QWEN_DIR", STT_ROOT / "qwen3-asr-0.6b-8bit"))
-FFMPEG = "/opt/homebrew/bin/ffmpeg"
-FFPROBE = "/opt/homebrew/bin/ffprobe"
+FFMPEG = os.environ.get("FFMPEG") or shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+FFPROBE = os.environ.get("FFPROBE") or shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
 
 _sv = None
 _qwen = None

@@ -1,75 +1,127 @@
-# 视频转文字 (stt-dropper)
+# stt-dropper
 
-A small macOS app: drag a video or audio file in, get a timestamped transcript.
-Everything runs locally — no upload, no API key, no account.
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
+Drag a video or audio file onto a small macOS app and get a timestamped transcript.
+Everything runs on your Mac — no upload, no account, no per-minute fee.
 
-## How it works
+`macOS 13+` · `Apple Silicon` · `offline`
 
+## What it is
+
+A native SwiftUI window with one job: drop a file, get text. Behind it sits a local
+transcription service (whisper.cpp, sherpa-onnx SenseVoice, Qwen3-ASR via MLX) that is
+also exposed as an MCP server and an agent skill, so the app, the CLI and coding agents
+share one backend and one set of models.
+
+## Features
+
+- **Drag & drop** one or many files; they queue and run in order.
+- **Four modes**: auto, fastest, terminology, long files.
+- **Timestamps** per phrase (whisper), per ~30 s block (qwen), or whole file (SenseVoice).
+- **Real progress** for whisper (ffmpeg conversion + whisper.cpp percentage), phase-based
+  progress for the others, plus a live elapsed timer.
+- **Cancel** a running job; the queue continues with the next file.
+- **Timestamp switch** controls both the display and the copied/saved text.
+- **MCP + skill**: agents call `transcribe` and `list_engines` directly.
+- **Private by construction**: no network calls at inference time.
+
+## Install
+
+### One command
+
+```sh
+gh repo clone Pzmpdm/stt-dropper
+cd stt-dropper
+./install.sh
 ```
-SwiftUI app  ──Process──▶  server/server.py --cli <file> --engine <name>
-                                   │
-                                   ├─ whisper.cpp (Metal)      long files, sentence timestamps
-                                   ├─ sherpa-onnx SenseVoice   fastest, Chinese/mixed
-                                   └─ mlx-audio Qwen3-ASR      best terms & punctuation
-```
 
-The same `server.py` is also a stdio MCP server used by DeepSeek Harness and Codex
-(`transcribe`, `list_engines`), so the app, the CLI and the agents share one backend.
+`install.sh` does six things:
 
-## Requirements
+1. downloads the three model sets (~2.2 GB) into `~/.local/share/stt`
+2. creates a Python 3.12 venv with sherpa-onnx, mlx-audio and numpy
+3. installs `server/server.py` into the store
+4. installs the two agent skills into `~/.agents/skills`
+5. registers the MCP server in `~/.codex/config.toml` when that file exists
+6. builds and ad-hoc signs `~/Applications/视频转文字.app`
 
-- macOS 13+, Apple Silicon
-- Xcode command line tools (`swiftc`)
-- The local model store at `~/.local/share/stt` (see below), or `STT_ROOT` pointing at it
+The first run needs network for the models; every later run is local.
 
-## Model store
+| Option | Meaning |
+|---|---|
+| `--store DIR` | use another model/venv root (also `STT_ROOT`) |
+| `--skip-models` | models are already downloaded |
+| `--skip-app` | backend and agents only |
+| `--skip-skill` | do not install skills |
+| `--skip-mcp` | do not touch the Codex config |
+| `--check` | report what is present, change nothing |
 
-The repo does not ship the ~2.2 GB of weights. `~/.local/share/stt` must contain:
+Once the repository is public, `curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash` works too.
 
-```
-server.py                     copy from server/server.py (or run with STT_ROOT)
-.venv/                        python 3.12 venv with sherpa-onnx, mlx-audio, numpy
-whisper/bin/whisper-cli       whisper.cpp 1.9.6-dev build + dylibs
-whisper/ggml-large-v3-turbo-q5_0.bin
-sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/
-qwen3-asr-0.6b-8bit/          mlx-community/Qwen3-ASR-0.6B-8bit
-```
-
-See `server/README.md` for provenance and update instructions. Set `STT_ROOT` to
-relocate the store; the app passes it through to the backend.
-
-## Build and install
+### Manual
 
 ```sh
 ./build.sh
 open "$HOME/Applications/视频转文字.app"
 ```
 
-`APP_OUT=/path/to/Some.app ./build.sh` installs elsewhere. The bundle is ad-hoc signed;
-rebuild after edits.
+The app expects the model store at `~/.local/share/stt`; set `STT_ROOT` to relocate it.
+The store layout is documented in [`server/README.md`](server/README.md).
 
-## Usage
+### Verify
 
-- Drag one or more files onto the dashed area, or click it to pick files.
-- Engine selector:
+```sh
+./install.sh --check
+```
 
-  | 档位 | Engine | Best for |
-  |---|---|---|
-  | 自动 | qwen ≤120 s, whisper longer | default |
-  | 极速 | SenseVoice | short clips, fastest |
-  | 术语 | Qwen3-ASR | code terms, zh/en mixed |
-  | 长文件 | whisper.cpp | multi-minute recordings |
+## Use
 
-- Progress: determinate for whisper (ffmpeg conversion + whisper.cpp progress), phase-based
-  indeterminate for the others. Live elapsed timer; 取消 stops the current job.
-- Timestamps: whisper per phrase, qwen per ~30 s block, SenseVoice one block. The 时间戳
-  switch controls both display and copy/save output.
-- Launch arguments for automation: `--file <path> --engine <engine> --out <txt>`.
+Drop files on the dashed area, or click it to pick files.
 
-## Limitations
+| Mode | Engine | Best for |
+|---|---|---|
+| 自动 auto | qwen ≤120 s, whisper longer | default |
+| 极速 fast | SenseVoice | short clips, instant |
+| 术语 terms | Qwen3-ASR | code terms, Chinese/English mixed |
+| 长文件 long | whisper.cpp | multi-minute recordings |
 
-- One speaker, one file at a time; no diarization.
-- A 1-hour video takes roughly 6–10 minutes on an M1 Pro with whisper; use 极速 for speed.
-- Timestamps come from the model's own segmentation; qwen/sensevoice are coarse.
-- The app depends on the model store; moving it without `STT_ROOT` breaks transcription.
+For automation: `--file <path> --engine <engine> --out <txt>`.
+
+## MCP
+
+The server exposes two tools, `transcribe` and `list_engines`, over stdio MCP. Codex,
+DeepSeek Harness, Claude Desktop and Cursor can all connect to it. Config snippets live in
+[`mcp/`](mcp/README.md).
+
+## Agent skills
+
+`skills/transcribe-local` teaches an agent when to call the MCP tool and which engine to
+pick; `skills/stt-setup` covers install and repair. `install.sh` copies both to
+`~/.agents/skills` and links them into `~/.codex/skills` and `~/.claude/skills` when those
+directories exist.
+
+## Requirements
+
+- macOS 13 or newer, Apple Silicon
+- Xcode command line tools (`swiftc`)
+- `ffmpeg` (`brew install ffmpeg`)
+- ~3 GB free disk for models and the venv
+- 16 GB RAM recommended; the qwen path peaks around 2.8 GB
+
+## Limits
+
+- Single speaker; no diarization.
+- A 1-hour video takes roughly 6–10 minutes on an M1 Pro with whisper.
+- Timestamps for qwen and SenseVoice are coarse; those models expose no word timings.
+- The app is macOS-only; the server runs anywhere Python runs.
+
+## Layout
+
+```
+app/        SwiftUI app, icon generator, Info.plist
+server/     stdio MCP server + CLI (shared by the app and agents)
+skills/     transcribe-local, stt-setup
+mcp/        Codex / DSH / Claude Desktop config snippets
+install.sh  one-shot installer
+build.sh    build and ad-hoc sign the .app
+```

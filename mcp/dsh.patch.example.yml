@@ -1,0 +1,11 @@
+# ~/.dsh/profiles/desktop/cordis.patch.yml
+- id: mcp-manager
+  config:
+    servers:
+      stt:
+        transport: stdio
+        command: /Users/you/.local/share/stt/.venv/bin/python
+        args:
+          - /Users/you/.local/share/stt/server.py
+        startupTimeoutMs: 60000
+        toolCallTimeoutMs: 600000
