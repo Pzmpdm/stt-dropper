@@ -32,6 +32,8 @@ MCP client ──stdio──▶ server/server.py
 - **Cancel** a running job; the queue continues with the next file.
 - **Timestamp switch** controls the display and the copied/saved text.
 - **MCP + skills** for agents, both opt-in.
+- **Exports**: TXT, JSON, SRT and VTT from one result; SRT/VTT are refused when the
+  engine has no real timestamps.
 - **Private by construction**: no network calls during inference.
 
 ## Install
@@ -137,12 +139,29 @@ Claude Desktop and Cursor are in [`mcp/`](mcp/README.md).
 The skills live in [`skills/`](skills): `transcribe-local` (when and how to transcribe)
 and `stt-setup` (install and repair). They are only installed with `--with-skills`.
 
+## CLI and exports
+
+The backend also works directly:
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --engine auto   # v0.1 JSON
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # unified result
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # event stream
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+```
+
+`--progress` keeps the `@@PROGRESS` stderr lines used by the app. The unified result
+adds `schema_version` and `language`. SenseVoice has no real segment timestamps, so
+`--export srt|vtt` returns `export_unavailable` instead of inventing a timeline.
+
 ## Architecture
 
 - `app/main.swift` — SwiftUI UI, drag & drop, progress parsing, timestamps. It shells out
   to the backend and never links a model.
-- `server/server.py` — MCP/CLI facade; resolves the model store, converts audio with
-  ffmpeg, runs one of three engines, returns `text` + `segments` (start/end/text).
+- `server/transcription.py` — unified core: engine adapters, task lifecycle,
+  progress/cancellation, result schema and TXT/JSON/SRT/VTT exporters.
+- `server/server.py` — MCP/CLI facade; keeps the v0.1 JSON and `@@PROGRESS` contract.
 - `install.sh` — preflight, pinned downloads, venv, opt-in integrations, app build.
 - `build.sh` — compiles the Swift app (target `arm64-apple-macos14.0`), icon, bundle,
   ad-hoc signature.

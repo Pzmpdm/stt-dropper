@@ -34,6 +34,8 @@ MCP クライアント ──stdio──▶ server/server.py
 - **キャンセル**：実行中の処理を止め、次のファイルへ進みます。
 - **タイムスタンプ切り替え**：表示とコピー／保存テキストの両方に効きます。
 - **MCP + スキル**：Agent 向け、すべて任意インストール。
+- **エクスポート**：TXT / JSON / SRT / VTT。実際のタイムスタンプがないエンジンでは
+  字幕タイムラインを生成しません。
 - **設計からプライベート**：推論時にネットワーク通信は行いません。
 
 ## インストール
@@ -138,12 +140,29 @@ open "$HOME/Applications/视频转文字.app"
 スキルは [`skills/`](skills)：`transcribe-local`（いつ、どう文字起こしするか）と
 `stt-setup`（インストールと修復）。`--with-skills` を指定したときだけ導入されます。
 
+## CLI とエクスポート
+
+バックエンドは直接呼び出すこともできます：
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --engine auto   # v0.1 JSON
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # 統一結果
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # イベント列
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+```
+
+`--progress` はアプリが使う `@@PROGRESS` stderr 行を維持します。統一結果には
+`schema_version` と `language` が追加されます。SenseVoice には実際のセグメント時刻が
+ないため、`--export srt|vtt` は偽のタイムラインを作らず `export_unavailable` を返します。
+
 ## アーキテクチャ
 
 - `app/main.swift` — SwiftUI の UI、ドラッグ＆ドロップ、進捗解析、タイムスタンプ。
   サブプロセスでバックエンドを呼び、モデルはリンクしません。
-- `server/server.py` — MCP/CLI の窓口。モデルディレクトリを解決し、ffmpeg で音声を
-  変換し、3 つのエンジンのどれかを実行して `text` と `segments`（start/end/text）を返します。
+- `server/transcription.py` — 統一コア：エンジンアダプタ、タスクのライフサイクル、
+  進捗・キャンセル、結果スキーマ、TXT/JSON/SRT/VTT エクスポート。
+- `server/server.py` — MCP/CLI の窓口。v0.1 の JSON と `@@PROGRESS` 契約を維持します。
 - `install.sh` — 事前チェック、固定バージョンの取得、venv、任意の連携、アプリのビルド。
 - `build.sh` — Swift アプリのビルド（`arm64-apple-macos14.0`）、アイコン、バンドル、
   ad-hoc 署名。

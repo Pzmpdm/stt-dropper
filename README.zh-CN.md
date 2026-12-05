@@ -32,6 +32,7 @@ MCP 客户端 ──stdio──▶ server/server.py
 - **取消**：运行中点取消会终止当前任务，队列继续处理下一个文件。
 - **时间戳开关**：同时控制界面显示和复制/保存的文本。
 - **MCP + 技能**：供 Agent 使用，全部按需安装。
+- **导出**：统一结果可导出 TXT、JSON、SRT、VTT；没有真实时间戳的引擎不会生成字幕时间轴。
 - **默认私密**：推理阶段不产生任何网络请求。
 
 ## 安装
@@ -133,11 +134,28 @@ open "$HOME/Applications/视频转文字.app"
 技能在 [`skills/`](skills)：`transcribe-local`（何时、如何转写）和 `stt-setup`
 （安装与修复）。只有加 `--with-skills` 才会安装。
 
+## CLI 与导出
+
+后端也可以直接调用：
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --engine auto   # v0.1 JSON
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # 统一结果
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # 事件流
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+```
+
+`--progress` 保留 App 使用的 `@@PROGRESS` stderr 行。统一结果增加 `schema_version`
+和 `language`。SenseVoice 没有真实的片段级时间戳，`--export srt|vtt` 会返回
+`export_unavailable`，而不是伪造时间轴。
+
 ## 架构
 
 - `app/main.swift` — SwiftUI 界面、拖放、进度解析、时间戳；通过子进程调用后端，不链接模型。
-- `server/server.py` — MCP/CLI 门面；解析模型目录、用 ffmpeg 转音频、运行三种引擎之一，
-  返回 `text` + `segments`（start/end/text）。
+- `server/transcription.py` — 统一核心：引擎适配、任务生命周期、进度/取消、结果 schema
+  和 TXT/JSON/SRT/VTT 导出。
+- `server/server.py` — MCP/CLI 门面；保持 v0.1 的 JSON 与 `@@PROGRESS` 契约。
 - `install.sh` — 预检、固定版本下载、venv、按需集成、构建 App。
 - `build.sh` — 编译 Swift App（target `arm64-apple-macos14.0`）、图标、打包、ad-hoc 签名。
 

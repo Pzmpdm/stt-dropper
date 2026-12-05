@@ -88,6 +88,7 @@ check_mode() {
   printf 'store: %s\n\n' "$STT_ROOT"
 
   if [ -f "$STT_ROOT/server.py" ]; then echo "  ok   server.py"; else echo "  MISS server.py"; bad=1; fi
+  if [ -f "$STT_ROOT/transcription.py" ]; then echo "  ok   transcription.py"; else echo "  MISS transcription.py"; bad=1; fi
   if [ -x "$STT_ROOT/.venv/bin/python" ]; then
     if "$STT_ROOT/.venv/bin/python" -c "import sherpa_onnx, numpy" >/dev/null 2>&1; then
       echo "  ok   python env"
@@ -148,6 +149,7 @@ mkdir -p "$STT_ROOT/whisper/bin" "$STT_ROOT/sensevoice" "$QWEN_DIR"
 
 say "server"
 cp "$REPO_DIR/server/server.py" "$STT_ROOT/server.py"
+cp "$REPO_DIR/server/transcription.py" "$STT_ROOT/transcription.py"
 chmod +x "$STT_ROOT/server.py"
 
 say "python environment ($PY_KIND)"
