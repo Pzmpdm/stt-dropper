@@ -11,6 +11,7 @@ struct GuiSelfTest {
         failures += testForceKill()
         failures += testQueueLogic()
         failures += testHistoryStore()
+        failures += testHistoryDeletionSafety()
         if failures == 0 {
             print("GuiSelfTest: all checks passed")
             exit(0)
@@ -227,6 +228,48 @@ struct GuiSelfTest {
             check("no temp files", !leftovers.contains(where: { $0.contains("tmp") }))
         } catch {
             print("  FAIL history: unexpected error \(error)")
+            failures += 1
+        }
+        return failures
+    }
+
+    static func testHistoryDeletionSafety() -> Int {
+        var failures = 0
+        func check(_ name: String, _ condition: Bool) {
+            if condition { print("  ok   history: \(name)") } else {
+                print("  FAIL history: \(name)"); failures += 1
+            }
+        }
+        let appRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stt-app-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: appRoot) }
+        do {
+            try FileManager.default.createDirectory(at: appRoot, withIntermediateDirectories: true)
+            let config = appRoot.appendingPathComponent("config.json")
+            let model = appRoot.appendingPathComponent("models/model.bin")
+            try FileManager.default.createDirectory(
+                at: model.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("{\"sttRoot\":\"/tmp\"}".utf8).write(to: config)
+            try Data("model".utf8).write(to: model)
+
+            let store = try HistoryStore(root: appRoot.appendingPathComponent("history"))
+            let id = UUID()
+            let result = TranscriptionResult(
+                schemaVersion: "1.0", text: "safe delete", segments: nil, engine: "whisper",
+                language: nil, model: "m", audioSeconds: 1, inferSeconds: 1, rtf: nil)
+            let record = makeRecord(id: id, audio: appRoot.appendingPathComponent("audio.wav"),
+                                    filename: "audio.wav", status: "completed", result: result)
+            try store.save(record: record, result: result)
+            try store.delete(id.uuidString, protectedIDs: [])
+            check("config survives delete", FileManager.default.fileExists(atPath: config.path))
+            check("model survives delete", FileManager.default.fileExists(atPath: model.path))
+
+            try store.save(record: record, result: result)
+            try store.clear(protectedIDs: [])
+            check("config survives clear", FileManager.default.fileExists(atPath: config.path))
+            check("model survives clear", FileManager.default.fileExists(atPath: model.path))
+        } catch {
+            print("  FAIL history deletion safety: \(error)")
             failures += 1
         }
         return failures

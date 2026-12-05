@@ -68,7 +68,8 @@ struct ContentView: View {
                 Image(systemName: "clock.arrow.circlepath")
             }
             .buttonStyle(.borderless)
-            .help("历史记录")
+            .keyboardShortcut("h", modifiers: [.command, .shift])
+            .help("历史记录 (⇧⌘H)")
             Button {
                 model.showSettings = true
             } label: {

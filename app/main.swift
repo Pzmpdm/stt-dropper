@@ -19,7 +19,10 @@ struct STTApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
-        if let index = args.firstIndex(of: "--appearance"), index + 1 < args.count {
+        guard let index = args.firstIndex(of: "--appearance"), index + 1 < args.count else {
+            return
+        }
+        let apply = {
             switch args[index + 1] {
             case "dark":
                 NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -29,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 break
             }
         }
+        apply()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

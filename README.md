@@ -163,6 +163,23 @@ STT="$HOME/.local/share/stt"
 real segment timestamps, so `--export srt|vtt` returns `export_unavailable` instead of
 inventing a timeline. `--export-result` reuses a saved result and never loads a model.
 
+## Local data and privacy
+
+History is stored only on this Mac, under
+`~/Library/Application Support/stt-dropper/history/`:
+
+- `records/<task-id>.json` stores the filename, the **absolute path of the original
+  audio/video**, engine, model, language, timestamps and durations.
+- `results/<task-id>.json` stores the **full transcript in plaintext JSON**.
+- Original audio/video is never copied into the history directory.
+- Nothing is uploaded automatically; there is no cloud sync or telemetry.
+- Deleting one history entry removes its manifest and result file. Clearing history
+  removes all non-running history; models, `config.json` and original media are not
+  touched.
+- History is not encrypted at rest and does not yet have an automatic retention policy.
+
+If a transcript or its source path is sensitive, delete the history entry after use.
+
 ## Architecture
 
 - `app/` — SwiftUI UI, JSONL event reader (stdout/stderr on separate threads), engine

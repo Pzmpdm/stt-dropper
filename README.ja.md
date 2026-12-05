@@ -165,6 +165,22 @@ STT="$HOME/.local/share/stt"
 `export_unavailable` を返します。`--export-result` は保存済み結果を再利用し、
 モデルを読み込みません。
 
+## ローカルデータとプライバシー
+
+履歴はこの Mac の
+`~/Library/Application Support/stt-dropper/history/` にのみ保存されます：
+
+- `records/<task-id>.json` にはファイル名、**元の音声/動画の絶対パス**、エンジン、
+  モデル、言語、時刻、所要時間が入ります。
+- `results/<task-id>.json` には**全文を平文 JSON** で保存します。
+- 元の音声/動画は履歴ディレクトリへコピーしません。
+- 自動アップロード、クラウド同期、テレメトリはありません。
+- 1 件削除すると manifest と結果ファイルを削除します。全削除は実行中以外の履歴を
+  消し、モデル、`config.json`、元メディアには触れません。
+- 履歴は暗号化されておらず、自動保持期限もまだありません。
+
+機密性の高い転写やパスがある場合は、使用後に履歴を削除してください。
+
 ## アーキテクチャ
 
 - `app/` — SwiftUI UI、JSONL イベント読み取り（stdout/stderr を別スレッド）、

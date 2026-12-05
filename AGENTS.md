@@ -46,6 +46,7 @@ tools/makeicon.swift  build-time icon generator
 tests/
   test_transcription.py       Python unit tests (no models, no ffmpeg)
   GuiSelfTest.swift           JSONL, queue, history and force-kill checks
+  HistoryStress.swift         1000-record mock load/search/large-result stress
   integration_real_models.py  real models, opt-in
 docs/gui-light.png, gui-dark.png
 skills/               transcribe-local, stt-setup (installed opt-in)
@@ -156,8 +157,8 @@ legacy JSON for live state.
   disabled when the result has no segments.
 - Launch hooks used by automation and tests: `--file` (repeatable), `--engine`,
   `--out`, `--out-dir`, `--save-result`, `--export-after`, `--export-to`,
-  `--cancel-after`, `--retry-failed`, `--auto-quit`, `--appearance light|dark`,
-  `--show-history`, `--dump-history PATH`.
+  `--cancel-after`, `--retry-failed`, `--file-engine engine:path`,
+  `--auto-quit`, `--appearance light|dark`, `--show-history`, `--dump-history PATH`.
 
 ## Queue and persistent history (v0.2 Phase 3)
 
@@ -197,6 +198,11 @@ sorts by `completed_at` with fractional-second ISO-8601. Writes use `Data.write(
 - Delete and clear refuse IDs that are non-terminal in the queue. They only touch
   `records/` and `results/`, never models, `config.json`, or source audio.
 - The original audio path is stored as metadata only; audio is never copied.
+- Manifests contain the original absolute path; results contain the full transcript in
+  plaintext JSON. This is local-only, not uploaded, not encrypted, and has no automatic
+  retention yet. README documents this explicitly.
+- Delete/clear are confined to `records/` and `results/`; they must never touch models,
+  `config.json`, or original media.
 - History search reads result text on a background queue (filename match is cheap).
 - History export encodes the stored result and calls `--export-result`; no audio path is
   passed, so opening/exporting history never loads a model or runs ASR.
@@ -227,6 +233,9 @@ swiftc -O -swift-version 5 -parse-as-library -o /tmp/gui-selftest \
   app/Types.swift app/Backend.swift app/QueueLogic.swift app/HistoryStore.swift \
   tests/GuiSelfTest.swift
 /tmp/gui-selftest                                 # live/fragmented JSONL, force kill
+swiftc -O -swift-version 5 -parse-as-library -o /tmp/history-stress \
+  app/Types.swift app/QueueLogic.swift app/HistoryStore.swift tests/HistoryStress.swift
+/tmp/history-stress                               # 1000 records / 2.5M-char result
 STT_RUN_INTEGRATION=1 STT_TEST_AUDIO=/path/clip.wav \
   python3 -m unittest tests.integration_real_models -v   # real models, opt-in
 ```

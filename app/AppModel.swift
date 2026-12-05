@@ -42,6 +42,8 @@ final class AppModel: ObservableObject {
     private var historyStore: HistoryStore?
     private var pendingHistoryWrites = 0
     private var historySearchToken = UUID()
+    private var historyDetailToken = UUID()
+    private var historySearchWorkItem: DispatchWorkItem?
 
     // Internal automation hooks (used by the GUI smoke test, not shown in the UI).
     var autoQuit = false
@@ -146,26 +148,30 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func add(urls: [URL]) {
+    func add(urls: [URL], engine override: String? = nil) {
         guard !urls.isEmpty else { return }
-        var duplicates = 0
         notice = nil
-        for url in urls {
-            if QueueLogic.isDuplicate(url, in: items) {
-                duplicates += 1
-                continue
-            }
-            let item = TranscriptionItem(
-                url: url, engine: engine,
-                fileSize: Self.fileSize(url),
-                audioSeconds: nil)
-            items.append(item)
-            probeDuration(itemID: item.id, url: url)
+        var duplicates = 0
+        let selected = override ?? engine
+        for url in urls where !append(url: url, engine: selected) {
+            duplicates += 1
         }
         if duplicates > 0 {
             notice = "已跳过 \(duplicates) 个重复文件"
         }
         pump()
+    }
+
+    @discardableResult
+    private func append(url: URL, engine name: String) -> Bool {
+        guard !QueueLogic.isDuplicate(url, in: items) else { return false }
+        let item = TranscriptionItem(
+            url: url, engine: name,
+            fileSize: Self.fileSize(url),
+            audioSeconds: nil)
+        items.append(item)
+        probeDuration(itemID: item.id, url: url)
+        return true
     }
 
     func updateWaitingEngine() {
@@ -438,6 +444,10 @@ final class AppModel: ObservableObject {
                 if (item.errorMessage ?? "").isEmpty {
                     item.errorMessage = tail.isEmpty ? "后端退出码 \(status)" : tail
                 }
+                if retryFailedOnce {
+                    retryFailedOnce = false
+                    retryAfterExit = true
+                }
             } else {
                 item.state = .failed
                 item.phase = "失败"
@@ -458,6 +468,9 @@ final class AppModel: ObservableObject {
                 persistHistory(item, result: result)
             } else if item.state == .failed {
                 persistHistory(item, result: nil)
+            }
+            if retryAfterExit {
+                items = QueueLogic.retrying(itemID, in: items)
             }
         }
 
@@ -556,7 +569,18 @@ final class AppModel: ObservableObject {
 
     // MARK: - History
 
+    private static func showLog(_ message: String) {
+        let path = "/tmp/stt-show.log"
+        if !FileManager.default.fileExists(atPath: path) {
+            FileManager.default.createFile(atPath: path, contents: nil)
+        }
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile(); handle.write(Data((message + "\n").utf8)); try? handle.close()
+        }
+    }
+
     func presentHistory() {
+        Self.showLog("presentHistory history=\(history.count)")
         showHistory = true
         if selectedHistoryID == nil, let first = filteredHistory.first {
             selectHistory(first.taskID)
@@ -580,6 +604,7 @@ final class AppModel: ObservableObject {
 
     func setHistoryQuery(_ query: String) {
         historyQuery = query
+        historySearchWorkItem?.cancel()
         let token = UUID()
         historySearchToken = token
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -587,30 +612,54 @@ final class AppModel: ObservableObject {
             filteredHistory = history
             return
         }
-        let records = history
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let matches = store.search(trimmed, in: records)
-            DispatchQueue.main.async {
-                guard let self, self.historySearchToken == token else { return }
-                self.filteredHistory = matches
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.historySearchToken == token else { return }
+            let records = self.history
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let matches = store.search(trimmed, in: records)
+                DispatchQueue.main.async {
+                    guard let self, self.historySearchToken == token else { return }
+                    self.filteredHistory = matches
+                }
             }
         }
+        historySearchWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     func selectHistory(_ id: String?) {
         selectedHistoryID = id
         historyResult = nil
         historyDetailError = nil
+        let token = UUID()
+        historyDetailToken = token
+
         guard let id, let record = history.first(where: { $0.taskID == id }) else { return }
         guard record.isCompleted else {
             historyDetailError = record.error ?? "任务失败"
             return
         }
-        guard let store = historyStore else { return }
-        do {
-            historyResult = try store.result(for: record)
-        } catch {
-            historyDetailError = error.localizedDescription
+        guard let store = historyStore else {
+            historyDetailError = "历史存储不可用"
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome: Result<TranscriptionResult, Error>
+            do {
+                outcome = .success(try store.result(for: record))
+            } catch {
+                outcome = .failure(error)
+            }
+            DispatchQueue.main.async {
+                guard let self, self.historyDetailToken == token,
+                      self.selectedHistoryID == id else { return }
+                switch outcome {
+                case .success(let result):
+                    self.historyResult = result
+                case .failure(let error):
+                    self.historyDetailError = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -827,7 +876,10 @@ final class AppModel: ObservableObject {
         exportAfter = argumentValue("--export-after", in: args)
         exportTo = argumentValue("--export-to", in: args)
         if args.contains("--show-history") {
-            presentHistory()
+            Self.showLog("launch show-history scheduled")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.presentHistory()
+            }
         }
         if let dumpPath = argumentValue("--dump-history", in: args) {
             if let data = try? HistoryStore.encodeRecords(history) {
@@ -837,10 +889,28 @@ final class AppModel: ObservableObject {
             return
         }
 
+        let specs = argumentValues("--file-engine", in: args)
+        if !specs.isEmpty {
+            notice = nil
+            var duplicates = 0
+            for spec in specs {
+                guard let separator = spec.firstIndex(of: ":") else { continue }
+                let name = String(spec[spec.startIndex..<separator])
+                let path = String(spec[spec.index(after: separator)...])
+                if !append(url: URL(fileURLWithPath: path), engine: name) {
+                    duplicates += 1
+                }
+            }
+            if duplicates > 0 {
+                notice = "已跳过 \(duplicates) 个重复文件"
+            }
+            pump()
+        }
+
         let files = argumentValues("--file", in: args)
         if !files.isEmpty {
             add(urls: files.map { URL(fileURLWithPath: $0) })
-        } else if autoQuit {
+        } else if autoQuit && specs.isEmpty {
             quitIfDone()
         }
     }

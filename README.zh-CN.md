@@ -157,6 +157,22 @@ STT="$HOME/.local/share/stt"
 `--export srt|vtt` 会返回 `export_unavailable`，而不是伪造时间轴。
 `--export-result` 直接复用已保存的结果，不会加载模型或重新推理。
 
+## 本地数据与隐私
+
+历史记录只保存在本机
+`~/Library/Application Support/stt-dropper/history/`：
+
+- `records/<task-id>.json` 保存文件名、**原始音视频的绝对路径**、引擎、模型、语言、
+  时间戳和耗时。
+- `results/<task-id>.json` 保存**明文 JSON 的完整转写文本**。
+- 原始音视频不会复制到历史目录。
+- 不会自动上传，没有云同步，也没有遥测。
+- 删除单条历史会同时删除 manifest 和结果文件；清空历史会删除所有非运行中的历史，
+  不会碰模型、`config.json` 或原始媒体文件。
+- 历史目前不加密，也没有自动保留期限。
+
+如果某份转写或源文件路径敏感，用完请删除对应历史记录。
+
 ## 架构
 
 - `app/` — SwiftUI 界面、JSONL 事件读取（stdout/stderr 独立线程）、引擎状态查询、
