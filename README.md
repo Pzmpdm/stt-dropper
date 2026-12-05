@@ -5,7 +5,7 @@
 Drag a video or audio file onto a small macOS app and get a timestamped transcript.
 Everything runs on your Mac — no upload, no account, no per-minute fee.
 
-`macOS 13+` · `Apple Silicon` · `offline`
+`macOS 13+` · `Apple Silicon` · `offline` · `MIT`
 
 ## What it is
 
@@ -56,7 +56,11 @@ The first run needs network for the models; every later run is local.
 | `--skip-mcp` | do not touch the Codex config |
 | `--check` | report what is present, change nothing |
 
-Once the repository is public, `curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash` works too.
+Or install straight from GitHub without cloning (needs `git`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash
+```
 
 ### Manual
 
@@ -114,6 +118,11 @@ directories exist.
 - A 1-hour video takes roughly 6–10 minutes on an M1 Pro with whisper.
 - Timestamps for qwen and SenseVoice are coarse; those models expose no word timings.
 - The app is macOS-only; the server runs anywhere Python runs.
+
+## License
+
+MIT © 2026 Pzmpdm. See [LICENSE](LICENSE). The upstream models and tools keep their own
+licenses; sources are listed in [`server/README.md`](server/README.md).
 
 ## Layout
 

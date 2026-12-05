@@ -5,7 +5,7 @@
 把视频或音频拖进一个 macOS 小窗口，直接拿到带时间戳的文字稿。
 全部在本机完成：不上传、不登录、不按分钟收费。
 
-`macOS 13+` · `Apple Silicon` · `离线`
+`macOS 13+` · `Apple Silicon` · `离线` · `MIT`
 
 ## 它是什么
 
@@ -55,8 +55,11 @@ cd stt-dropper
 | `--skip-mcp` | 不改 Codex 配置 |
 | `--check` | 只检查、不改任何东西 |
 
-仓库公开之后，也可以用
-`curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash`。
+也可以不克隆，直接从 GitHub 安装（需要 `git`）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash
+```
 
 ### 手动安装
 
@@ -112,6 +115,11 @@ Harness、Claude Desktop、Cursor 都能接。配置片段在 [`mcp/`](mcp/READM
 - M1 Pro 上用 whisper 转 1 小时视频大约要 6–10 分钟。
 - qwen 和 SenseVoice 的时间戳比较粗，模型本身不提供词级时间。
 - App 只支持 macOS；服务器只要 Python 能跑就能跑。
+
+## 许可证
+
+MIT © 2026 Pzmpdm，见 [LICENSE](LICENSE)。上游模型和工具沿用各自的许可证，来源列在
+[`server/README.md`](server/README.md)。
 
 ## 目录结构
 

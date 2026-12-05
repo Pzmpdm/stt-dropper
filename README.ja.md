@@ -6,7 +6,7 @@
 文字起こしが得られます。処理はすべて Mac 上で完結し、アップロードもアカウント登録も
 従量課金もありません。
 
-`macOS 13+` · `Apple Silicon` · `オフライン`
+`macOS 13+` · `Apple Silicon` · `オフライン` · `MIT`
 
 ## これは何か
 
@@ -57,9 +57,11 @@ cd stt-dropper
 | `--skip-mcp` | Codex の設定を変更しない |
 | `--check` | 確認のみで何も変更しない |
 
-リポジトリが公開されたら
-`curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash`
-でもインストールできます。
+クローンせずに直接インストールすることもできます（`git` が必要です）。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash
+```
 
 ### 手動インストール
 
@@ -118,6 +120,11 @@ DeepSeek Harness、Claude Desktop、Cursor から接続できます。設定例�
 - M1 Pro で whisper を使うと、1 時間の動画に約 6〜10 分かかります。
 - qwen と SenseVoice のタイムスタンプは粗めです（モデルが単語時刻を提供しません）。
 - アプリは macOS 専用です。サーバーは Python が動く環境ならどこでも動きます。
+
+## ライセンス
+
+MIT © 2026 Pzmpdm。[LICENSE](LICENSE) を参照してください。上流のモデルとツールは
+それぞれのライセンスに従います。出典は [`server/README.md`](server/README.md) にあります。
 
 ## 構成
 

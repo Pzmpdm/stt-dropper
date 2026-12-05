@@ -2,7 +2,18 @@
 # One-shot installer for stt-dropper: models, venv, MCP server, agent skills, macOS app.
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+if [ ! -f "$REPO_DIR/server/server.py" ]; then
+  # Running from a pipe or a copied script: fetch the repository first.
+  command -v git >/dev/null 2>&1 || { echo "error: git is required for the curl installer" >&2; exit 1; }
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  echo "fetching stt-dropper..."
+  git clone --depth 1 https://github.com/Pzmpdm/stt-dropper "$tmp/repo" >/dev/null 2>&1 \
+    || { echo "error: could not clone the repository" >&2; exit 1; }
+  "$tmp/repo/install.sh" "$@"
+  exit $?
+fi
 STT_ROOT="${STT_ROOT:-$HOME/.local/share/stt}"
 DO_MODELS=1
 DO_APP=1
