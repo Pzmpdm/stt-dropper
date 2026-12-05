@@ -57,10 +57,26 @@ to stderr. Additive modes:
 SRT/VTT fail with `export_unavailable` when the engine has no real timestamps (for
 example SenseVoice); no synthetic timeline is produced.
 
+JSONL events carry `schema_version`, `task_id`, `type` (`state`/`progress`), stage,
+progress/determinate, label/message and the task `workdir` on the preprocessing event.
+The result line is `{"type":"result", ...}`. Errors are `{"type":"error", ...}`.
+
+Engine status for the GUI (no model inference):
+
+```sh
+... --engines
+```
+
+Exports from an already-produced result (no audio, no model load):
+
+```sh
+... --export-result result.json --format srt --output result.srt
+```
+
 ## MCP
 
 Tools: `transcribe` and `list_engines`, same parameters as v0.1. `transcribe` returns
-the legacy JSON; `list_engines` adds `capabilities`. Stdout carries only JSON-RPC
+the legacy JSON; `list_engines` returns status and `capabilities`. Stdout carries only JSON-RPC
 framing; diagnostics go to stderr.
 
 See [`mcp/README.md`](../mcp/README.md) for client configuration.

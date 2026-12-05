@@ -5,7 +5,7 @@
 把视频或音频拖进一个 macOS 小窗口，直接拿到带时间戳的文字稿。
 全部在本机完成：不上传、不登录、不按分钟收费。
 
-`macOS 14+` · `Apple Silicon` · `离线` · `MIT` · `v0.1.0`
+`macOS 14+` · `Apple Silicon` · `离线` · `MIT` · `v0.2.0-dev`
 
 ## 它是什么
 
@@ -33,6 +33,8 @@ MCP 客户端 ──stdio──▶ server/server.py
 - **时间戳开关**：同时控制界面显示和复制/保存的文本。
 - **MCP + 技能**：供 Agent 使用，全部按需安装。
 - **导出**：统一结果可导出 TXT、JSON、SRT、VTT；没有真实时间戳的引擎不会生成字幕时间轴。
+- **引擎状态**来自后端 `--engines`，时间戳与字幕导出能力由真实 capabilities 决定，
+  不在 Swift 里硬编码。
 - **默认私密**：推理阶段不产生任何网络请求。
 
 ## 安装
@@ -144,15 +146,20 @@ STT="$HOME/.local/share/stt"
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # 统一结果
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # 事件流
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+"$STT/.venv/bin/python" "$STT/server.py" --engines                      # 状态 + 能力
+"$STT/.venv/bin/python" "$STT/server.py" --export-result result.json --format srt --output out.srt
 ```
 
-`--progress` 保留 App 使用的 `@@PROGRESS` stderr 行。统一结果增加 `schema_version`
-和 `language`。SenseVoice 没有真实的片段级时间戳，`--export srt|vtt` 会返回
-`export_unavailable`，而不是伪造时间轴。
+`--progress` 保留 `@@PROGRESS` stderr 行以兼容旧版；GUI 本身使用 `--jsonl`。统一结果
+增加 `schema_version` 和 `language`。SenseVoice 没有真实的片段级时间戳，
+`--export srt|vtt` 会返回 `export_unavailable`，而不是伪造时间轴。
+`--export-result` 直接复用已保存的结果，不会加载模型或重新推理。
 
 ## 架构
 
-- `app/main.swift` — SwiftUI 界面、拖放、进度解析、时间戳；通过子进程调用后端，不链接模型。
+- `app/` — SwiftUI 界面、JSONL 事件读取（stdout/stderr 独立线程）、引擎状态查询、
+  两级取消和结果导出；通过子进程调用后端，不链接模型。`main.swift` 是入口，
+  `AppModel.swift` 管理队列。
 - `server/transcription.py` — 统一核心：引擎适配、任务生命周期、进度/取消、结果 schema
   和 TXT/JSON/SRT/VTT 导出。
 - `server/server.py` — MCP/CLI 门面；保持 v0.1 的 JSON 与 `@@PROGRESS` 契约。
@@ -196,7 +203,8 @@ SenseVoice/FunASR、Apache-2.0 组件和 GPL 的 ffmpeg。详见
 ## 目录结构
 
 ```
-app/                  SwiftUI App、图标生成、Info.plist
+app/                  SwiftUI App 源码、Info.plist
+tools/                构建时图标生成
 server/               stdio MCP 服务器 + CLI
 skills/               transcribe-local、stt-setup（按需安装）
 mcp/                  各客户端配置片段

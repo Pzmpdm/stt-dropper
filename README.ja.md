@@ -6,7 +6,7 @@
 文字起こしが得られます。処理はすべて Mac 上で完結し、アップロードもアカウント登録も
 従量課金もありません。
 
-`macOS 14+` · `Apple Silicon` · `オフライン` · `MIT` · `v0.1.0`
+`macOS 14+` · `Apple Silicon` · `オフライン` · `MIT` · `v0.2.0-dev`
 
 ## これは何か
 
@@ -36,6 +36,8 @@ MCP クライアント ──stdio──▶ server/server.py
 - **MCP + スキル**：Agent 向け、すべて任意インストール。
 - **エクスポート**：TXT / JSON / SRT / VTT。実際のタイムスタンプがないエンジンでは
   字幕タイムラインを生成しません。
+- **エンジン状態**はバックエンドの `--engines` から取得し、タイムスタンプと字幕出力の
+  可否は実際の capabilities で決まります（Swift 側に固定表を持ちません）。
 - **設計からプライベート**：推論時にネットワーク通信は行いません。
 
 ## インストール
@@ -150,16 +152,21 @@ STT="$HOME/.local/share/stt"
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # 統一結果
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # イベント列
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+"$STT/.venv/bin/python" "$STT/server.py" --engines                      # 状態 + 能力
+"$STT/.venv/bin/python" "$STT/server.py" --export-result result.json --format srt --output out.srt
 ```
 
-`--progress` はアプリが使う `@@PROGRESS` stderr 行を維持します。統一結果には
-`schema_version` と `language` が追加されます。SenseVoice には実際のセグメント時刻が
-ないため、`--export srt|vtt` は偽のタイムラインを作らず `export_unavailable` を返します。
+`--progress` は互換用に `@@PROGRESS` stderr 行を維持します（アプリ本体は `--jsonl`）。
+統一結果には `schema_version` と `language` が追加されます。SenseVoice には実際の
+セグメント時刻がないため、`--export srt|vtt` は偽のタイムラインを作らず
+`export_unavailable` を返します。`--export-result` は保存済み結果を再利用し、
+モデルを読み込みません。
 
 ## アーキテクチャ
 
-- `app/main.swift` — SwiftUI の UI、ドラッグ＆ドロップ、進捗解析、タイムスタンプ。
-  サブプロセスでバックエンドを呼び、モデルはリンクしません。
+- `app/` — SwiftUI UI、JSONL イベント読み取り（stdout/stderr を別スレッド）、
+  エンジン状態取得、2 段階キャンセル、結果エクスポート。サブプロセスでバックエンドを
+  呼び、モデルはリンクしません。`main.swift` が入口で、`AppModel.swift` がキューを管理します。
 - `server/transcription.py` — 統一コア：エンジンアダプタ、タスクのライフサイクル、
   進捗・キャンセル、結果スキーマ、TXT/JSON/SRT/VTT エクスポート。
 - `server/server.py` — MCP/CLI の窓口。v0.1 の JSON と `@@PROGRESS` 契約を維持します。
@@ -204,7 +211,8 @@ STT="$HOME/.local/share/stt"
 ## 構成
 
 ```
-app/                  SwiftUI アプリ、アイコン生成、Info.plist
+app/                  SwiftUI アプリのソース、Info.plist
+tools/                ビルド時のアイコン生成
 server/               stdio MCP サーバー + CLI
 skills/               transcribe-local、stt-setup（任意）
 mcp/                  各クライアントの設定例

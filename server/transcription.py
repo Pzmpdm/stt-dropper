@@ -9,6 +9,7 @@ No model is loaded at import time and no network call is made here.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -152,6 +153,36 @@ class TranscriptionResult:
     rtf: Optional[float]
     schema_version: str = SCHEMA_VERSION
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "TranscriptionResult":
+        if data.get("schema_version") != SCHEMA_VERSION:
+            raise TranscriptionError(
+                "incompatible_schema",
+                f"unsupported schema_version {data.get('schema_version')!r}; "
+                f"expected {SCHEMA_VERSION!r}")
+        try:
+            raw_segments = data.get("segments")
+            segments = None
+            if raw_segments is not None:
+                segments = [TranscriptionSegment(
+                    start=float(item["start"]),
+                    end=float(item["end"]),
+                    text=str(item["text"]),
+                ) for item in raw_segments]
+            return cls(
+                text=str(data["text"]),
+                segments=segments,
+                engine=str(data["engine"]),
+                language=(str(data["language"]) if data.get("language") else None),
+                model=str(data.get("model") or data["engine"]),
+                audio_seconds=float(data.get("audio_seconds") or 0.0),
+                infer_seconds=float(data.get("infer_seconds") or 0.0),
+                rtf=(float(data["rtf"]) if data.get("rtf") is not None else None),
+                schema_version=SCHEMA_VERSION,
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise TranscriptionError("invalid_result", f"cannot read result: {error}")
+
     def to_dict(self) -> dict:
         return {
             "schema_version": self.schema_version,
@@ -176,10 +207,12 @@ class TranscriptionEvent:
     determinate: bool = False
     label: Optional[str] = None
     message: Optional[str] = None
+    workdir: Optional[str] = None
     timestamp: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
         return {
+            "schema_version": SCHEMA_VERSION,
             "task_id": self.task_id,
             "type": self.type,
             "state": self.state,
@@ -188,6 +221,7 @@ class TranscriptionEvent:
             "determinate": self.determinate,
             "label": self.label,
             "message": self.message,
+            "workdir": self.workdir,
             "timestamp": round(self.timestamp, 3),
         }
 
@@ -273,6 +307,12 @@ class EngineBase:
 
     def available(self) -> bool:
         return False
+
+    def status(self) -> str:
+        """installed and usable / installed but dependency missing / not installed."""
+        if not self.available():
+            return "not_installed"
+        return "available"
 
     def load(self, ctx: TaskContext) -> None:
         return None
@@ -396,6 +436,13 @@ class WhisperEngine(EngineBase):
     def available(self) -> bool:
         return self.binary.is_file() and self.model.is_file()
 
+    def status(self) -> str:
+        if not self.available():
+            return "not_installed"
+        if not os.access(self.binary, os.X_OK):
+            return "unavailable"
+        return "available"
+
     def transcribe(self, wav: Path, language: str, ctx: TaskContext) -> EngineOutput:
         base = ctx.tempdir / "whisper"
         lang = "auto" if language in ("", "auto", None) else language
@@ -466,6 +513,13 @@ class SenseVoiceEngine(EngineBase):
     def available(self) -> bool:
         return (self.directory / "model.int8.onnx").is_file() and (self.directory / "tokens.txt").is_file()
 
+    def status(self) -> str:
+        if not self.available():
+            return "not_installed"
+        if importlib.util.find_spec("sherpa_onnx") is None:
+            return "unavailable"
+        return "available"
+
     def load(self, ctx: TaskContext) -> None:
         if self._recognizer is not None:
             return
@@ -508,6 +562,14 @@ class QwenEngine(EngineBase):
 
     def available(self) -> bool:
         return (self.directory / "model.safetensors").is_file()
+
+    def status(self) -> str:
+        if not self.available():
+            return "not_installed"
+        if (importlib.util.find_spec("mlx_audio") is None
+                or importlib.util.find_spec("mlx") is None):
+            return "unavailable"
+        return "available"
 
     def load(self, ctx: TaskContext) -> None:
         if self._model is not None:
@@ -563,6 +625,24 @@ def build_engines(store: Optional[Path] = None) -> dict[str, EngineBase]:
     }
 
 
+def catalog(store: Optional[Path] = None) -> dict:
+    """Status and capabilities for the GUI. Never loads a model."""
+    engines = build_engines(store)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "models_dir": str(Path(store) if store is not None else resolve_store()),
+        "engines": {
+            name: {
+                "status": engine.status(),
+                "available": engine.status() == "available",
+                "model": engine.model_label,
+                "capabilities": engine.capabilities.to_dict(),
+            }
+            for name, engine in engines.items()
+        },
+    }
+
+
 class TranscriptionRunner:
     def __init__(self, engines: dict[str, EngineBase],
                  probe: Optional[Callable[[Path], float]] = None,
@@ -586,9 +666,11 @@ class TranscriptionRunner:
         start = time.perf_counter()
         tempdir_obj: Optional[tempfile.TemporaryDirectory] = None
 
-        def state(name: str, message: Optional[str] = None) -> None:
+        def state(name: str, message: Optional[str] = None,
+                  workdir: Optional[str] = None) -> None:
             self._emit(task, event_sink, TranscriptionEvent(
-                task_id=task.id, type="state", state=name, message=message))
+                task_id=task.id, type="state", state=name, message=message,
+                workdir=workdir))
 
         state("queued")
         try:
@@ -614,10 +696,10 @@ class TranscriptionRunner:
                     "engine_unavailable",
                     f"engine {engine.name} is not installed; run install.sh --check")
 
-            task.transition("preprocessing")
-            state("preprocessing", "准备音频")
             tempdir_obj = tempfile.TemporaryDirectory(prefix="stt-")
             task.workdir = tempdir_obj.name
+            task.transition("preprocessing")
+            state("preprocessing", "准备音频", task.workdir)
             ctx = TaskContext(task, Path(tempdir_obj.name), lambda event: self._emit(task, event_sink, event))
             wav = self._prepare(path, Path(tempdir_obj.name), ctx, duration)
 

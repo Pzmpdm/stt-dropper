@@ -29,14 +29,23 @@ offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` in `transcription.py` call
 ## Layout
 
 ```
-app/                  SwiftUI app, Info.plist, icon generator
+app/
+  main.swift          App entry, appearance handling
+  Types.swift         event/result/capability models
+  Backend.swift       --engines query, JSONL process reader, export runner
+  AppModel.swift      queue, cancellation, exports, launch hooks
+  Views.swift         SwiftUI views (main window, cards, settings)
+  Info.plist
 server/
   transcription.py    unified core: engines, task lifecycle, exports
   server.py           stdio MCP protocol + v0.1-compatible CLI
   README.md           backend notes
+tools/makeicon.swift  build-time icon generator
 tests/
-  test_transcription.py       unit tests (no models, no ffmpeg)
+  test_transcription.py       Python unit tests (no models, no ffmpeg)
+  GuiSelfTest.swift           JSONL parser / force-kill checks
   integration_real_models.py  real models, opt-in
+docs/gui-light.png, gui-dark.png
 skills/               transcribe-local, stt-setup (installed opt-in)
 mcp/                  client config snippets
 models.tsv            pinned model URLs + sha256
@@ -113,6 +122,40 @@ MCP tools remain `transcribe` and `list_engines` with the same parameters. The
 transcribe result keeps the legacy keys; `list_engines` adds `capabilities`. Anything
 printed to stdout outside the JSON-RPC framing is a protocol bug; logs go to stderr.
 
+## GUI (v0.2)
+
+The SwiftUI app consumes `server.py --jsonl` and never parses `@@PROGRESS` or the
+legacy JSON for live state.
+
+- `TranscriptionRun` reads stdout and stderr on separate queues with
+  `FileHandle.availableData` (not `read(upToCount:)`, which can buffer until EOF),
+  reassembles lines from arbitrary chunks, decodes each line, and delivers events on a
+  serial callback queue.
+  Malformed lines are counted and never crash the task; the task fails only when the
+  process exits without a valid result.
+- Each run has a Swift token and a backend `task_id`. Events with another token or task
+  id are dropped, so a stale task cannot update a newer item.
+- Every event carrying `schema_version` must be `1.0`; the result object is checked too.
+  Unknown event types are ignored.
+- Terminal policy: once an item is `completed`/`failed`/`cancelled`, later events are
+  ignored. If the user requests cancel before the result event is processed, the result
+  is discarded and the item becomes `cancelled`; if completion was already processed,
+  cancel is a no-op. This keeps the final state single-valued.
+- Engine availability comes from `server.py --engines` (no model inference) and drives
+  the picker, status line and timestamp/export hints. Swift must not hardcode the
+  capability table.
+- Cancel is two-stage: SIGINT to the backend, then after 3 seconds kill the task's
+  process tree (children first, root last). `killall`/global kills are forbidden. The
+  backend exposes `workdir` in the `preprocessing` event; the app removes it if a forced
+  kill prevents Python cleanup. App termination (`willTerminate`) also force-kills the
+  active task tree so closing the window cannot orphan ffmpeg/whisper/Python.
+- Exports encode the stored unified result and call `--export-result` (TXT/JSON/SRT/VTT).
+  No audio path is passed, so exporting never loads a model or re-runs ASR. SRT/VTT are
+  disabled when the result has no segments.
+- Launch hooks used by automation and tests: `--file` (repeatable), `--engine`,
+  `--out`, `--out-dir`, `--save-result`, `--export-after`, `--export-to`,
+  `--cancel-after`, `--auto-quit`, `--appearance light|dark`.
+
 ## Model store and configuration
 
 - Default: `~/.local/share/stt` (`whisper/`, `sensevoice/`, `qwen3-asr-0.6b-8bit/`,
@@ -134,6 +177,9 @@ vtool -show-build "$HOME/Applications/视频转文字.app/Contents/MacOS/STTDrop
 
 ```sh
 python3 -m unittest discover -s tests -v          # unit tests, no models/ffmpeg
+swiftc -O -swift-version 5 -parse-as-library -o /tmp/gui-selftest \
+  app/Types.swift app/Backend.swift tests/GuiSelfTest.swift
+/tmp/gui-selftest                                 # live/fragmented JSONL, force kill
 STT_RUN_INTEGRATION=1 STT_TEST_AUDIO=/path/clip.wav \
   python3 -m unittest tests.integration_real_models -v   # real models, opt-in
 ```
@@ -142,8 +188,9 @@ Unit tests must not download models or require ffmpeg. Use fake engines, fake
 subprocess binaries, injected `probe`/`prepare`, and injected model loaders. Integration
 tests are skipped unless the env vars above are set and are not run in CI.
 
-CI (`.github/workflows/ci.yml`) runs unit tests, syntax checks, builds the app on
-macOS 15 arm64, verifies `minos 14.0`, and checks required files.
+CI (`.github/workflows/ci.yml`) runs the Python unit tests and the Swift
+`GuiSelfTest`, builds the app on macOS 15 arm64, verifies `minos 14.0`, and checks
+required files.
 
 ## Conventions
 
@@ -174,7 +221,7 @@ installer only prints the snippet.
 3. Review `THIRD_PARTY_NOTICES.md` against `models.tsv`/`requirements.lock`.
 4. Commit on `main`. Tagging, pushing tags and creating Releases are maintainer actions;
    do not do them from an automated task without explicit approval.
-5. The app is ad-hoc signed; notarization is not part of v0.1.0.
+5. The app is ad-hoc signed; notarization is not part of v0.2.0.
 
 ## Security boundaries
 

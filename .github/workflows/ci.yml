@@ -20,6 +20,12 @@ jobs:
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
 
+      - name: GUI protocol self-test
+        run: |
+          swiftc -O -swift-version 5 -parse-as-library -o "$RUNNER_TEMP/gui-selftest" \
+            app/Types.swift app/Backend.swift tests/GuiSelfTest.swift
+          "$RUNNER_TEMP/gui-selftest"
+
       - name: Build app
         run: |
           APP_OUT="$RUNNER_TEMP/视频转文字.app" ./build.sh

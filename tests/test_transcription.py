@@ -116,14 +116,94 @@ class ResultSchemaTests(unittest.TestCase):
         self.assertEqual(data["type"], "progress")
         self.assertEqual(data["progress"], 0.4213)
         self.assertTrue(data["determinate"])
-        self.assertEqual(set(data), {"task_id", "type", "state", "stage", "progress",
-                                     "determinate", "label", "message", "timestamp"})
+        self.assertEqual(set(data), {"schema_version", "task_id", "type", "state", "stage",
+                                     "progress", "determinate", "label", "message", "workdir",
+                                     "timestamp"})
+        self.assertEqual(data["schema_version"], "1.0")
 
     def test_legacy_dict_keeps_v01_keys(self):
         legacy = T.to_legacy_dict(make_result(None))
         self.assertEqual(set(legacy), {"text", "segments", "engine", "model",
                                        "audio_seconds", "infer_seconds", "rtf"})
         self.assertEqual(legacy["segments"], [])
+
+
+class ResultParsingTests(unittest.TestCase):
+    def test_from_dict_roundtrip(self):
+        result = make_result([T.TranscriptionSegment(0.0, 1.0, "a")])
+        restored = T.TranscriptionResult.from_dict(result.to_dict())
+        self.assertEqual(restored.text, result.text)
+        self.assertEqual(restored.segments[0].text, "a")
+        self.assertEqual(restored.schema_version, "1.0")
+
+    def test_from_dict_rejects_unknown_schema(self):
+        data = make_result(None).to_dict()
+        data["schema_version"] = "2.0"
+        with self.assertRaises(T.TranscriptionError) as raised:
+            T.TranscriptionResult.from_dict(data)
+        self.assertEqual(raised.exception.code, "incompatible_schema")
+
+    def test_from_dict_rejects_broken_result(self):
+        with self.assertRaises(T.TranscriptionError) as raised:
+            T.TranscriptionResult.from_dict({"schema_version": "1.0"})
+        self.assertEqual(raised.exception.code, "invalid_result")
+
+    def test_catalog_reports_missing_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = T.catalog(Path(tmp))
+            self.assertEqual(catalog["schema_version"], "1.0")
+            self.assertEqual(catalog["engines"]["whisper"]["status"], "not_installed")
+            self.assertIn("capabilities", catalog["engines"]["qwen"])
+
+
+class ExportResultCliTests(unittest.TestCase):
+    def _run(self, payload, fmt):
+        with tempfile.TemporaryDirectory() as tmp:
+            result_file = Path(tmp) / "result.json"
+            result_file.write_text(json.dumps(payload))
+            return subprocess.run(
+                [sys.executable, str(ROOT / "server" / "server.py"),
+                 "--export-result", str(result_file), "--format", fmt],
+                capture_output=True, text=True)
+
+    def test_srt_from_saved_result(self):
+        result = make_result([T.TranscriptionSegment(0.0, 1.0, "a")])
+        proc = self._run(result.to_dict(), "srt")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("00:00:00,000 --> 00:00:01,000", proc.stdout)
+
+    def test_vtt_from_saved_result(self):
+        result = make_result([T.TranscriptionSegment(0.0, 1.0, "a")])
+        proc = self._run(result.to_dict(), "vtt")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("WEBVTT"))
+
+    def test_no_segments_is_refused(self):
+        result = make_result(None)
+        proc = self._run(result.to_dict(), "srt")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("export_unavailable", proc.stderr)
+
+    def test_bad_schema_is_refused(self):
+        result = make_result(None).to_dict()
+        result["schema_version"] = "9.9"
+        proc = self._run(result, "txt")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("incompatible_schema", proc.stderr)
+
+
+class EngineCatalogCliTests(unittest.TestCase):
+    def test_engines_cli_is_structured(self):
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "server" / "server.py"), "--engines"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["schema_version"], "1.0")
+        self.assertEqual(set(data["engines"]), {"whisper", "sensevoice", "qwen"})
+        for engine in data["engines"].values():
+            self.assertIn("status", engine)
+            self.assertIn("capabilities", engine)
 
 
 class EngineAdapterTests(unittest.TestCase):

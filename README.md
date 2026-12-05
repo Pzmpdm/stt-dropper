@@ -5,7 +5,7 @@
 Drag a video or audio file onto a small macOS app and get a timestamped transcript.
 Everything runs on your Mac: no upload, no account, no per-minute fee.
 
-`macOS 14+` · `Apple Silicon` · `offline` · `MIT` · `v0.1.0`
+`macOS 14+` · `Apple Silicon` · `offline` · `MIT` · `v0.2.0-dev`
 
 ## What it is
 
@@ -34,6 +34,8 @@ MCP client ──stdio──▶ server/server.py
 - **MCP + skills** for agents, both opt-in.
 - **Exports**: TXT, JSON, SRT and VTT from one result; SRT/VTT are refused when the
   engine has no real timestamps.
+- **Engine status** comes from the backend (`--engines`); capabilities drive timestamp
+  and subtitle-export availability instead of a hardcoded table.
 - **Private by construction**: no network calls during inference.
 
 ## Install
@@ -149,16 +151,20 @@ STT="$HOME/.local/share/stt"
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # unified result
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # event stream
 "$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+"$STT/.venv/bin/python" "$STT/server.py" --engines                      # status + capabilities
+"$STT/.venv/bin/python" "$STT/server.py" --export-result result.json --format srt --output out.srt
 ```
 
-`--progress` keeps the `@@PROGRESS` stderr lines used by the app. The unified result
-adds `schema_version` and `language`. SenseVoice has no real segment timestamps, so
-`--export srt|vtt` returns `export_unavailable` instead of inventing a timeline.
+`--progress` keeps the `@@PROGRESS` stderr lines for compatibility; the app itself uses
+`--jsonl`. The unified result adds `schema_version` and `language`. SenseVoice has no
+real segment timestamps, so `--export srt|vtt` returns `export_unavailable` instead of
+inventing a timeline. `--export-result` reuses a saved result and never loads a model.
 
 ## Architecture
 
-- `app/main.swift` — SwiftUI UI, drag & drop, progress parsing, timestamps. It shells out
-  to the backend and never links a model.
+- `app/` — SwiftUI UI, JSONL event reader (stdout/stderr on separate queues), engine
+  catalog, two-stage cancellation and result exports. It shells out to the backend and
+  never links a model. `main.swift` is the entry point; `AppModel.swift` owns the queue.
 - `server/transcription.py` — unified core: engine adapters, task lifecycle,
   progress/cancellation, result schema and TXT/JSON/SRT/VTT exporters.
 - `server/server.py` — MCP/CLI facade; keeps the v0.1 JSON and `@@PROGRESS` contract.
@@ -203,7 +209,8 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 ## Layout
 
 ```
-app/                  SwiftUI app, icon generator, Info.plist
+app/                  SwiftUI app sources, Info.plist
+tools/                build-time icon generator
 server/               stdio MCP server + CLI
 skills/               transcribe-local, stt-setup (opt-in)
 mcp/                  client config snippets

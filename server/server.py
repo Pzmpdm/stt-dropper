@@ -71,20 +71,9 @@ def tool_transcribe(args):
 
 
 def tool_list_engines(_args):
-    engines = T.build_engines()
-    doc = {
-        "engines": {
-            name: {
-                "available": engine.available(),
-                "model": engine.model_label,
-                "capabilities": engine.capabilities.to_dict(),
-            }
-            for name, engine in engines.items()
-        },
-        "default_rule": "auto: <=120 s -> qwen, otherwise whisper",
-        "notes": _NOTES,
-        "models_dir": str(T.resolve_store()),
-    }
+    doc = T.catalog()
+    doc["default_rule"] = "auto: <=120 s -> qwen, otherwise whisper"
+    doc["notes"] = _NOTES
     return {"content": [{"type": "text", "text": json.dumps(doc, ensure_ascii=False, indent=2)}],
             "isError": False}
 
@@ -143,6 +132,41 @@ def main():
             continue
         sys.stdout.write(json.dumps(handle(request), ensure_ascii=False) + "\n")
         sys.stdout.flush()
+
+
+def engines_cli() -> int:
+    sys.stdout.write(json.dumps(T.catalog(), ensure_ascii=False) + "\n")
+    return 0
+
+
+def export_result_cli(argv) -> int:
+    parser = argparse.ArgumentParser(prog="server.py --export-result")
+    parser.add_argument("result_path")
+    parser.add_argument("--format", required=True, choices=["txt", "json", "srt", "vtt"])
+    parser.add_argument("--output", "-o")
+    args = parser.parse_args(argv)
+    try:
+        data = json.loads(Path(args.result_path).read_text())
+        result = T.TranscriptionResult.from_dict(data)
+        payload = T.export(result, args.format)
+    except T.TranscriptionError as error:
+        print(json.dumps({"error": error.message, "code": error.code},
+                         ensure_ascii=False), file=sys.stderr, flush=True)
+        return 1
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": str(error), "code": "invalid_result"},
+                         ensure_ascii=False), file=sys.stderr, flush=True)
+        return 1
+    if args.output:
+        try:
+            Path(args.output).write_text(payload)
+        except OSError as error:
+            print(json.dumps({"error": str(error), "code": "write_failed"},
+                             ensure_ascii=False), file=sys.stderr, flush=True)
+            return 1
+    else:
+        sys.stdout.write(payload)
+    return 0
 
 
 def _legacy_progress_emitter(task):
@@ -258,4 +282,8 @@ def cli():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--cli"]:
         raise SystemExit(cli())
+    if sys.argv[1:2] == ["--engines"]:
+        raise SystemExit(engines_cli())
+    if sys.argv[1:2] == ["--export-result"]:
+        raise SystemExit(export_result_cli(sys.argv[2:]))
     main()
