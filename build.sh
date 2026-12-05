@@ -6,8 +6,8 @@ OUT="${APP_OUT:-$HOME/Applications/视频转文字.app}"
 TARGET="arm64-apple-macos14.0"
 
 mkdir -p build
-swiftc -target "$TARGET" -O -swift-version 5 -parse-as-library -o build/STTDropper app/main.swift
-swiftc -O -o build/makeicon app/makeicon.swift
+swiftc -target "$TARGET" -O -swift-version 5 -parse-as-library -o build/STTDropper app/*.swift
+swiftc -O -o build/makeicon tools/makeicon.swift
 rm -rf build/AppIcon.iconset
 ./build/makeicon build/AppIcon.iconset
 iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns

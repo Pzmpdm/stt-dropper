@@ -6,7 +6,7 @@
 文字起こしが得られます。処理はすべて Mac 上で完結し、アップロードもアカウント登録も
 従量課金もありません。
 
-`macOS 14+` · `Apple Silicon` · `オフライン` · `MIT` · `v0.1.0`
+`macOS 14+` · `Apple Silicon` · `オフライン` · `MIT` · `v0.2.0-dev`
 
 ## これは何か
 
@@ -34,6 +34,13 @@ MCP クライアント ──stdio──▶ server/server.py
 - **キャンセル**：実行中の処理を止め、次のファイルへ進みます。
 - **タイムスタンプ切り替え**：表示とコピー／保存テキストの両方に効きます。
 - **MCP + スキル**：Agent 向け、すべて任意インストール。
+- **エクスポート**：TXT / JSON / SRT / VTT。実際のタイムスタンプがないエンジンでは
+  字幕タイムラインを生成しません。
+- **エンジン状態**はバックエンドの `--engines` から取得し、タイムスタンプと字幕出力の
+  可否は実際の capabilities で決まります（Swift 側に固定表を持ちません）。
+- **キューと履歴**：一括追加、1 件ずつの実行、待機の削除・並べ替え、失敗の再試行、
+  完了/失敗履歴のローカル保存（検索・再表示・エクスポート）。履歴を開いても ASR は
+  再実行しません。
 - **設計からプライベート**：推論時にネットワーク通信は行いません。
 
 ## インストール
@@ -138,12 +145,51 @@ open "$HOME/Applications/视频转文字.app"
 スキルは [`skills/`](skills)：`transcribe-local`（いつ、どう文字起こしするか）と
 `stt-setup`（インストールと修復）。`--with-skills` を指定したときだけ導入されます。
 
+## CLI とエクスポート
+
+バックエンドは直接呼び出すこともできます：
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --engine auto   # v0.1 JSON
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # 統一結果
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # イベント列
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+"$STT/.venv/bin/python" "$STT/server.py" --engines                      # 状態 + 能力
+"$STT/.venv/bin/python" "$STT/server.py" --export-result result.json --format srt --output out.srt
+```
+
+`--progress` は互換用に `@@PROGRESS` stderr 行を維持します（アプリ本体は `--jsonl`）。
+統一結果には `schema_version` と `language` が追加されます。SenseVoice には実際の
+セグメント時刻がないため、`--export srt|vtt` は偽のタイムラインを作らず
+`export_unavailable` を返します。`--export-result` は保存済み結果を再利用し、
+モデルを読み込みません。
+
+## ローカルデータとプライバシー
+
+履歴はこの Mac の
+`~/Library/Application Support/stt-dropper/history/` にのみ保存されます：
+
+- `records/<task-id>.json` にはファイル名、**元の音声/動画の絶対パス**、エンジン、
+  モデル、言語、時刻、所要時間が入ります。
+- `results/<task-id>.json` には**全文を平文 JSON** で保存します。
+- 元の音声/動画は履歴ディレクトリへコピーしません。
+- 自動アップロード、クラウド同期、テレメトリはありません。
+- 1 件削除すると manifest と結果ファイルを削除します。全削除は実行中以外の履歴を
+  消し、モデル、`config.json`、元メディアには触れません。
+- 履歴は暗号化されておらず、自動保持期限もまだありません。
+
+機密性の高い転写やパスがある場合は、使用後に履歴を削除してください。
+
 ## アーキテクチャ
 
-- `app/main.swift` — SwiftUI の UI、ドラッグ＆ドロップ、進捗解析、タイムスタンプ。
-  サブプロセスでバックエンドを呼び、モデルはリンクしません。
-- `server/server.py` — MCP/CLI の窓口。モデルディレクトリを解決し、ffmpeg で音声を
-  変換し、3 つのエンジンのどれかを実行して `text` と `segments`（start/end/text）を返します。
+- `app/` — SwiftUI UI、JSONL イベント読み取り（stdout/stderr を別スレッド）、
+  エンジン状態取得、直列キュー、2 段階キャンセル、タスク単位の履歴、結果エクスポート。
+  サブプロセスでバックエンドを呼び、モデルはリンクしません。`main.swift` が入口で、
+  `AppModel.swift` がキュー、`HistoryStore.swift` がマニフェストを管理します。
+- `server/transcription.py` — 統一コア：エンジンアダプタ、タスクのライフサイクル、
+  進捗・キャンセル、結果スキーマ、TXT/JSON/SRT/VTT エクスポート。
+- `server/server.py` — MCP/CLI の窓口。v0.1 の JSON と `@@PROGRESS` 契約を維持します。
 - `install.sh` — 事前チェック、固定バージョンの取得、venv、任意の連携、アプリのビルド。
 - `build.sh` — Swift アプリのビルド（`arm64-apple-macos14.0`）、アイコン、バンドル、
   ad-hoc 署名。
@@ -185,7 +231,8 @@ open "$HOME/Applications/视频转文字.app"
 ## 構成
 
 ```
-app/                  SwiftUI アプリ、アイコン生成、Info.plist
+app/                  SwiftUI アプリのソース、Info.plist
+tools/                ビルド時のアイコン生成
 server/               stdio MCP サーバー + CLI
 skills/               transcribe-local、stt-setup（任意）
 mcp/                  各クライアントの設定例

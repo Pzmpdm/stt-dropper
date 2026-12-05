@@ -17,6 +17,23 @@ jobs:
           bash -n build.sh
           python3 -m py_compile server/server.py
 
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: GUI protocol self-test
+        run: |
+          swiftc -O -swift-version 5 -parse-as-library -o "$RUNNER_TEMP/gui-selftest" \
+            app/Types.swift app/Backend.swift app/QueueLogic.swift app/HistoryStore.swift \
+            tests/GuiSelfTest.swift
+          "$RUNNER_TEMP/gui-selftest"
+
+      - name: Queue/history stress
+        run: |
+          swiftc -O -swift-version 5 -parse-as-library -o "$RUNNER_TEMP/history-stress" \
+            app/Types.swift app/QueueLogic.swift app/HistoryStore.swift \
+            tests/HistoryStress.swift
+          "$RUNNER_TEMP/history-stress"
+
       - name: Build app
         run: |
           APP_OUT="$RUNNER_TEMP/视频转文字.app" ./build.sh

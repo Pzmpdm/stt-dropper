@@ -1,13 +1,15 @@
 # Local STT backend
 
-`server.py` is both a stdio MCP server and a one-shot CLI. It runs entirely on this
-machine and never uploads audio.
+`server.py` is the stdio MCP server and CLI; `transcription.py` is the shared core
+(engine adapters, task lifecycle, result schema, exporters). Both run entirely on this
+machine and never upload audio.
 
 ## Layout
 
 ```
 ~/.local/share/stt/
-  server.py                     MCP stdio server + CLI
+  server.py                     MCP stdio protocol + CLI surface
+  transcription.py              unified core
   .venv/                        pinned Python environment (requirements.lock)
   whisper/bin/whisper-cli       whisper.cpp, pinned commit
   whisper/ggml-large-v3-turbo-q5_0.bin
@@ -17,52 +19,87 @@ machine and never uploads audio.
   build/                        whisper.cpp source/build cache
 ```
 
-The installer writes `~/Library/Application Support/stt-dropper/config.json` with
-`{"sttRoot": "..."}`. The server checks, in order: `STT_MODELS_DIR`, that config file,
-then the default `~/.local/share/stt`. Individual model paths can still be overridden
-with `STT_WHISPER_CLI`, `STT_WHISPER_MODEL`, `STT_SENSEVOICE_DIR`, `STT_QWEN_DIR`.
+`transcription.py` resolves the store in this order: `STT_MODELS_DIR`, then
+`~/Library/Application Support/stt-dropper/config.json` (`sttRoot`), then
+`~/.local/share/stt`. Individual paths can be overridden with `STT_WHISPER_CLI`,
+`STT_WHISPER_MODEL`, `STT_SENSEVOICE_DIR`, `STT_QWEN_DIR`.
 
-## Engines
+## Engines and capabilities
 
-| engine | model | notes |
-|---|---|---|
-| whisper | large-v3-turbo q5_0 | Metal; best for long files; no punctuation on real speech, may emit Traditional on short zh clips |
-| qwen | Qwen3-ASR 0.6B 8bit (MLX) | best terms/punctuation; ~3 s cold load |
-| sensevoice | SenseVoice Small int8 | optional; CPU; fastest; weakest on English terms |
+| engine | timestamps | progress | language | notes |
+|---|---|---|---|---|
+| whisper | yes (segment offsets) | yes (whisper.cpp %) | yes | best for long files |
+| qwen | yes (model chunks) | no | yes | best terms/punctuation |
+| sensevoice | no (`segments=null`) | no | yes | optional, fastest |
 
-`auto`: ≤120 s → qwen, longer → whisper.
+`auto`: ≤120 s → qwen, longer → whisper. Capabilities are exposed by the MCP
+`list_engines` tool and are not inferred heuristically.
 
-## Pinned sources
+## CLI
 
-| Item | Pin |
-|---|---|
-| whisper.cpp | commit `197887742188b0ca0368e350b6815e57a80e1375` |
-| Whisper model | HF revision `5359861c739e955e79d9a303bcbc70fb988958b1`, sha256 `39422170…` |
-| Qwen3-ASR 8bit | HF revision `89e96d92ba34aca20b3e29fb10cc284097d1219f`, sha256 `b5bfe4ab…` |
-| SenseVoice tarball | sha256 `7d1efa21…` (optional) |
-| Python env | `requirements.lock` |
-
-Exact per-file hashes are in [`models.tsv`](../models.tsv). The installer verifies every
-download.
-
-## Licenses
-
-This directory is part of the MIT-licensed repository. Models and tools have their own
-terms: Whisper (MIT), Qwen3-ASR (Apache-2.0), SenseVoice (FunASR model license, not
-MIT), ffmpeg (GPL, external). See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
-
-## Use
+The default output is the v0.1-compatible JSON (`text, segments, engine, model,
+audio_seconds, infer_seconds, rtf`), so the app keeps working unchanged:
 
 ```sh
 "$HOME/.local/share/stt/.venv/bin/python" \
   "$HOME/.local/share/stt/server.py" --cli input.mp4 --engine auto --progress
 ```
 
-MCP clients: see [`mcp/README.md`](../mcp/README.md). The installer only registers MCP
-when you pass `--with-mcp`; DSH is configured manually.
+`--progress` writes `@@PROGRESS {"fraction":0.42,"label":"识别中","engine":"whisper"}`
+to stderr. Additive modes:
 
-## Update a model
+```sh
+... --cli input.mp4 --json              # unified result with schema_version/language
+... --cli input.mp4 --jsonl             # event stream, then a result line
+... --cli input.mp4 --export srt        # txt | json | srt | vtt; --output PATH
+```
 
-Change the revision and sha256 in `models.tsv`, re-run `./install.sh`, and update
-`THIRD_PARTY_NOTICES.md` if the license changed. `server.py` loads models lazily, so
-restart the agent after replacing files.
+SRT/VTT fail with `export_unavailable` when the engine has no real timestamps (for
+example SenseVoice); no synthetic timeline is produced.
+
+JSONL events carry `schema_version`, `task_id`, `type` (`state`/`progress`), stage,
+progress/determinate, label/message and the task `workdir` on the preprocessing event.
+The result line is `{"type":"result", ...}`. Errors are `{"type":"error", ...}`.
+
+Engine status for the GUI (no model inference):
+
+```sh
+... --engines
+```
+
+Exports from an already-produced result (no audio, no model load):
+
+```sh
+... --export-result result.json --format srt --output result.srt
+```
+
+## MCP
+
+Tools: `transcribe` and `list_engines`, same parameters as v0.1. `transcribe` returns
+the legacy JSON; `list_engines` returns status and `capabilities`. Stdout carries only JSON-RPC
+framing; diagnostics go to stderr.
+
+See [`mcp/README.md`](../mcp/README.md) for client configuration.
+
+## Task lifecycle
+
+`queued → preprocessing → loading → transcribing → completed`, plus `failed` and
+`cancelled`. Cancellation is checked between phases and inside subprocess loops; a
+watcher terminates ffmpeg/whisper early, and temporary directories are always removed.
+In-process engines (qwen/sensevoice) stop at the next boundary.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -v
+STT_RUN_INTEGRATION=1 STT_TEST_AUDIO=/path/clip.wav \
+  python3 -m unittest tests.integration_real_models -v
+```
+
+Unit tests use fake engines/loaders and do not need models or ffmpeg.
+
+## Licenses
+
+This directory is MIT. Models and tools keep their own terms: Whisper (MIT),
+Qwen3-ASR (Apache-2.0), SenseVoice (FunASR model license, not MIT), ffmpeg (GPL,
+external). See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).

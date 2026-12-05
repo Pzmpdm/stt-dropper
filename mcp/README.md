@@ -16,6 +16,11 @@ Settings UI. The snippets in this directory are the manual route.
 
 `auto` picks qwen for files ≤120 s and whisper for longer ones.
 
+`transcribe` returns the v0.1-compatible keys (`text`, `segments`, `engine`, `model`,
+`audio_seconds`, `infer_seconds`, `rtf`); `list_engines` additionally reports `status`
+and `capabilities` (timestamps / progress / language detection). SenseVoice returns
+`segments: []` because it has no real segment timestamps.
+
 ## Codex
 
 `~/.codex/config.toml`:

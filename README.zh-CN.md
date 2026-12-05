@@ -5,7 +5,7 @@
 把视频或音频拖进一个 macOS 小窗口，直接拿到带时间戳的文字稿。
 全部在本机完成：不上传、不登录、不按分钟收费。
 
-`macOS 14+` · `Apple Silicon` · `离线` · `MIT` · `v0.1.0`
+`macOS 14+` · `Apple Silicon` · `离线` · `MIT` · `v0.2.0-dev`
 
 ## 它是什么
 
@@ -32,6 +32,11 @@ MCP 客户端 ──stdio──▶ server/server.py
 - **取消**：运行中点取消会终止当前任务，队列继续处理下一个文件。
 - **时间戳开关**：同时控制界面显示和复制/保存的文本。
 - **MCP + 技能**：供 Agent 使用，全部按需安装。
+- **导出**：统一结果可导出 TXT、JSON、SRT、VTT；没有真实时间戳的引擎不会生成字幕时间轴。
+- **引擎状态**来自后端 `--engines`，时间戳与字幕导出能力由真实 capabilities 决定，
+  不在 Swift 里硬编码。
+- **队列与历史**：批量添加、串行处理、删除/调整等待顺序、清空等待、失败重试；
+  完成/失败记录本地持久化，可搜索、重新打开和导出，打开历史不会重新跑 ASR。
 - **默认私密**：推理阶段不产生任何网络请求。
 
 ## 安装
@@ -133,11 +138,49 @@ open "$HOME/Applications/视频转文字.app"
 技能在 [`skills/`](skills)：`transcribe-local`（何时、如何转写）和 `stt-setup`
 （安装与修复）。只有加 `--with-skills` 才会安装。
 
+## CLI 与导出
+
+后端也可以直接调用：
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --engine auto   # v0.1 JSON
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # 统一结果
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # 事件流
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+"$STT/.venv/bin/python" "$STT/server.py" --engines                      # 状态 + 能力
+"$STT/.venv/bin/python" "$STT/server.py" --export-result result.json --format srt --output out.srt
+```
+
+`--progress` 保留 `@@PROGRESS` stderr 行以兼容旧版；GUI 本身使用 `--jsonl`。统一结果
+增加 `schema_version` 和 `language`。SenseVoice 没有真实的片段级时间戳，
+`--export srt|vtt` 会返回 `export_unavailable`，而不是伪造时间轴。
+`--export-result` 直接复用已保存的结果，不会加载模型或重新推理。
+
+## 本地数据与隐私
+
+历史记录只保存在本机
+`~/Library/Application Support/stt-dropper/history/`：
+
+- `records/<task-id>.json` 保存文件名、**原始音视频的绝对路径**、引擎、模型、语言、
+  时间戳和耗时。
+- `results/<task-id>.json` 保存**明文 JSON 的完整转写文本**。
+- 原始音视频不会复制到历史目录。
+- 不会自动上传，没有云同步，也没有遥测。
+- 删除单条历史会同时删除 manifest 和结果文件；清空历史会删除所有非运行中的历史，
+  不会碰模型、`config.json` 或原始媒体文件。
+- 历史目前不加密，也没有自动保留期限。
+
+如果某份转写或源文件路径敏感，用完请删除对应历史记录。
+
 ## 架构
 
-- `app/main.swift` — SwiftUI 界面、拖放、进度解析、时间戳；通过子进程调用后端，不链接模型。
-- `server/server.py` — MCP/CLI 门面；解析模型目录、用 ffmpeg 转音频、运行三种引擎之一，
-  返回 `text` + `segments`（start/end/text）。
+- `app/` — SwiftUI 界面、JSONL 事件读取（stdout/stderr 独立线程）、引擎状态查询、
+  串行任务队列、两级取消、逐任务历史与结果导出；通过子进程调用后端，不链接模型。
+  `main.swift` 是入口，`AppModel.swift` 管理队列，`HistoryStore.swift` 管理清单。
+- `server/transcription.py` — 统一核心：引擎适配、任务生命周期、进度/取消、结果 schema
+  和 TXT/JSON/SRT/VTT 导出。
+- `server/server.py` — MCP/CLI 门面；保持 v0.1 的 JSON 与 `@@PROGRESS` 契约。
 - `install.sh` — 预检、固定版本下载、venv、按需集成、构建 App。
 - `build.sh` — 编译 Swift App（target `arm64-apple-macos14.0`）、图标、打包、ad-hoc 签名。
 
@@ -178,7 +221,8 @@ SenseVoice/FunASR、Apache-2.0 组件和 GPL 的 ffmpeg。详见
 ## 目录结构
 
 ```
-app/                  SwiftUI App、图标生成、Info.plist
+app/                  SwiftUI App 源码、Info.plist
+tools/                构建时图标生成
 server/               stdio MCP 服务器 + CLI
 skills/               transcribe-local、stt-setup（按需安装）
 mcp/                  各客户端配置片段

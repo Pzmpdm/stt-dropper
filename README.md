@@ -5,7 +5,7 @@
 Drag a video or audio file onto a small macOS app and get a timestamped transcript.
 Everything runs on your Mac: no upload, no account, no per-minute fee.
 
-`macOS 14+` · `Apple Silicon` · `offline` · `MIT` · `v0.1.0`
+`macOS 14+` · `Apple Silicon` · `offline` · `MIT` · `v0.2.0-dev`
 
 ## What it is
 
@@ -32,6 +32,13 @@ MCP client ──stdio──▶ server/server.py
 - **Cancel** a running job; the queue continues with the next file.
 - **Timestamp switch** controls the display and the copied/saved text.
 - **MCP + skills** for agents, both opt-in.
+- **Exports**: TXT, JSON, SRT and VTT from one result; SRT/VTT are refused when the
+  engine has no real timestamps.
+- **Engine status** comes from the backend (`--engines`); capabilities drive timestamp
+  and subtitle-export availability instead of a hardcoded table.
+- **Queue & history**: batch add, one-at-a-time processing, remove/reorder/clear waiting,
+  retry failed tasks, and local persistent history with search, reopen and export.
+  Opening history never re-runs ASR.
 - **Private by construction**: no network calls during inference.
 
 ## Install
@@ -137,12 +144,51 @@ Claude Desktop and Cursor are in [`mcp/`](mcp/README.md).
 The skills live in [`skills/`](skills): `transcribe-local` (when and how to transcribe)
 and `stt-setup` (install and repair). They are only installed with `--with-skills`.
 
+## CLI and exports
+
+The backend also works directly:
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --engine auto   # v0.1 JSON
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --json         # unified result
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --jsonl        # event stream
+"$STT/.venv/bin/python" "$STT/server.py" --cli input.mp4 --export srt   # txt|json|srt|vtt
+"$STT/.venv/bin/python" "$STT/server.py" --engines                      # status + capabilities
+"$STT/.venv/bin/python" "$STT/server.py" --export-result result.json --format srt --output out.srt
+```
+
+`--progress` keeps the `@@PROGRESS` stderr lines for compatibility; the app itself uses
+`--jsonl`. The unified result adds `schema_version` and `language`. SenseVoice has no
+real segment timestamps, so `--export srt|vtt` returns `export_unavailable` instead of
+inventing a timeline. `--export-result` reuses a saved result and never loads a model.
+
+## Local data and privacy
+
+History is stored only on this Mac, under
+`~/Library/Application Support/stt-dropper/history/`:
+
+- `records/<task-id>.json` stores the filename, the **absolute path of the original
+  audio/video**, engine, model, language, timestamps and durations.
+- `results/<task-id>.json` stores the **full transcript in plaintext JSON**.
+- Original audio/video is never copied into the history directory.
+- Nothing is uploaded automatically; there is no cloud sync or telemetry.
+- Deleting one history entry removes its manifest and result file. Clearing history
+  removes all non-running history; models, `config.json` and original media are not
+  touched.
+- History is not encrypted at rest and does not yet have an automatic retention policy.
+
+If a transcript or its source path is sensitive, delete the history entry after use.
+
 ## Architecture
 
-- `app/main.swift` — SwiftUI UI, drag & drop, progress parsing, timestamps. It shells out
-  to the backend and never links a model.
-- `server/server.py` — MCP/CLI facade; resolves the model store, converts audio with
-  ffmpeg, runs one of three engines, returns `text` + `segments` (start/end/text).
+- `app/` — SwiftUI UI, JSONL event reader (stdout/stderr on separate threads), engine
+  catalog, serial task queue, two-stage cancellation, per-record history and result
+  exports. It shells out to the backend and never links a model. `main.swift` is the
+  entry point; `AppModel.swift` owns the queue and `HistoryStore.swift` the manifests.
+- `server/transcription.py` — unified core: engine adapters, task lifecycle,
+  progress/cancellation, result schema and TXT/JSON/SRT/VTT exporters.
+- `server/server.py` — MCP/CLI facade; keeps the v0.1 JSON and `@@PROGRESS` contract.
 - `install.sh` — preflight, pinned downloads, venv, opt-in integrations, app build.
 - `build.sh` — compiles the Swift app (target `arm64-apple-macos14.0`), icon, bundle,
   ad-hoc signature.
@@ -184,7 +230,8 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 ## Layout
 
 ```
-app/                  SwiftUI app, icon generator, Info.plist
+app/                  SwiftUI app sources, Info.plist
+tools/                build-time icon generator
 server/               stdio MCP server + CLI
 skills/               transcribe-local, stt-setup (opt-in)
 mcp/                  client config snippets

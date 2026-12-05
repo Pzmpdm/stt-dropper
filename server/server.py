@@ -1,239 +1,18 @@
 #!/usr/bin/env python3
-"""Local speech-to-text MCP server (stdio). No network, no upload.
+"""Local speech-to-text MCP server and CLI.
 
-Engines are the ones measured in this machine's benchmark:
-  sensevoice  sherpa-onnx SenseVoice Small int8 (CPU, fastest, weakest on terms)
-  whisper     whisper.cpp large-v3-turbo q5_0 (Metal, long files, no punctuation on this build)
-  qwen        Qwen3-ASR 0.6B 8bit via mlx-audio (best terms/punctuation, ~3 s cold load)
+The engine adapters, task lifecycle and exporters live in `transcription.py`.
+This file only owns the stdio protocol and the v0.1-compatible CLI surface.
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time, wave
+import argparse
+import json
+import os
+import signal
+import sys
 from pathlib import Path
 
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-
-HOME = Path.home()
-CONFIG_PATH = HOME / "Library/Application Support/stt-dropper/config.json"
-
-
-def resolve_root() -> Path:
-    env = os.environ.get("STT_MODELS_DIR")
-    if env:
-        return Path(env).expanduser()
-    try:
-        cfg = json.loads(CONFIG_PATH.read_text())
-        root = cfg.get("sttRoot")
-        if root:
-            return Path(root).expanduser()
-    except (OSError, ValueError):
-        pass
-    return HOME / ".local/share/stt"
-
-
-STT_ROOT = resolve_root()
-WHISPER_CLI = Path(os.environ.get("STT_WHISPER_CLI", STT_ROOT / "whisper/bin/whisper-cli"))
-WHISPER_MODEL = Path(os.environ.get("STT_WHISPER_MODEL", STT_ROOT / "whisper/ggml-large-v3-turbo-q5_0.bin"))
-SV_DIR = Path(os.environ.get("STT_SENSEVOICE_DIR", STT_ROOT / "sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"))
-QWEN_DIR = Path(os.environ.get("STT_QWEN_DIR", STT_ROOT / "qwen3-asr-0.6b-8bit"))
-FFMPEG = os.environ.get("FFMPEG") or shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
-FFPROBE = os.environ.get("FFPROBE") or shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
-
-_sv = None
-_qwen = None
-
-
-def log(*a):
-    print(*a, file=sys.stderr, flush=True)
-
-
-def duration(path):
-    out = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format=duration",
-                          "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout.strip()
-    try:
-        return float(out)
-    except ValueError:
-        return 0.0
-
-
-def as_wav16k(path: Path, tmpdir: str, progress=None, dur: float = 0.0):
-    """Return (wav_path, cleanup_path or None)."""
-    try:
-        with wave.open(str(path), "rb") as w:
-            if w.getframerate() == 16000 and w.getnchannels() == 1 and w.getsampwidth() == 2:
-                return path, None
-    except (wave.Error, EOFError):
-        pass
-    out = Path(tmpdir) / "audio.wav"
-    cmd = [FFMPEG, "-nostdin", "-v", "error", "-y", "-i", str(path),
-           "-vn", "-sn", "-dn", "-map", "0:a:0?", "-ac", "1", "-ar", "16000",
-           "-c:a", "pcm_s16le", "-progress", "pipe:1", "-nostats", str(out)]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         text=True, bufsize=1)
-    for line in p.stdout:
-        if progress and line.startswith("out_time_us=") and dur > 0:
-            try:
-                us = int(line.split("=", 1)[1])
-            except ValueError:
-                continue
-            progress(0.02 + 0.08 * min(us / 1e6 / dur, 1.0), "转换音频")
-    if p.wait() != 0:
-        raise RuntimeError("ffmpeg 无法从该文件提取音频（可能没有音轨）")
-    return out, out
-
-
-def samples(wav: Path):
-    import numpy as np
-    with wave.open(str(wav), "rb") as f:
-        return np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype("float32") / 32768.0
-
-
-def sensevoice(wav: Path, language: str, progress, dur: float, tmpdir: str):
-    global _sv
-    if _sv is None:
-        progress(0.12, "加载模型")
-        import sherpa_onnx
-        _sv = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            str(SV_DIR / "model.int8.onnx"), str(SV_DIR / "tokens.txt"),
-            num_threads=4, language="auto", use_itn=True)
-    progress(0.45, "识别中")
-    st = _sv.create_stream()
-    st.accept_waveform(16000, samples(wav))
-    _sv.decode_stream(st)
-    text = st.result.text.strip()
-    return text, [{"start": 0.0, "end": round(dur, 3), "text": text}]
-
-
-def whisper(wav: Path, language: str, progress, dur: float, tmpdir: str):
-    lang = "auto" if language in ("", "auto") else language
-    base = str(Path(tmpdir) / "whisper")
-    cmd = [str(WHISPER_CLI), "-m", str(WHISPER_MODEL), "-l", lang, "-t", "4",
-           "-np", "-pp", "-oj", "-of", base, "-f", str(wav)]
-    progress(0.05, "加载模型")
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                         text=True, bufsize=1)
-    tail = []
-    for line in p.stderr:
-        tail.append(line)
-        if len(tail) > 60:
-            tail.pop(0)
-        m = re.search(r"progress\s*=\s*(\d+)%", line)
-        if m:
-            pct = min(100, int(m.group(1)))
-            progress(0.12 + 0.86 * pct / 100.0, "识别中")
-    rc = p.wait()
-    if rc != 0:
-        raise RuntimeError("whisper-cli exit %d: %s" % (rc, "".join(tail)[-400:]))
-    data = json.loads(Path(base + ".json").read_text())
-    segs = []
-    for s in data.get("transcription", []):
-        t = (s.get("text") or "").strip()
-        if not t:
-            continue
-        off = s.get("offsets", {})
-        segs.append({"start": round(off.get("from", 0) / 1000.0, 3),
-                     "end": round(off.get("to", 0) / 1000.0, 3),
-                     "text": t})
-    text = "\n".join(x["text"] for x in segs)
-    return text, segs
-
-
-def qwen(wav: Path, language: str, progress, dur: float, tmpdir: str):
-    global _qwen
-    if _qwen is None:
-        progress(0.12, "加载模型")
-        from mlx_audio.stt.utils import load_model
-        _qwen = load_model(str(QWEN_DIR))
-    progress(0.35, "识别中")
-    import mlx.core as mx
-    out = _qwen.generate(str(wav), chunk_duration=30)
-    mx.synchronize()
-    text = (out.text or "").strip()
-    segs = []
-    for s in (getattr(out, "segments", None) or []):
-        t = (s.get("text") or "").strip()
-        if not t:
-            continue
-        segs.append({"start": round(float(s.get("start", 0.0)), 3),
-                     "end": round(float(s.get("end", dur)), 3),
-                     "text": t})
-    if not segs and text:
-        segs = [{"start": 0.0, "end": round(dur, 3), "text": text}]
-    return text, segs
-
-
-ENGINES = {
-    "sensevoice": ("SenseVoice Small int8 (sherpa-onnx CPU)", sensevoice),
-    "whisper": ("whisper.cpp large-v3-turbo q5_0 (Metal)", whisper),
-    "qwen": ("Qwen3-ASR 0.6B 8bit (mlx-audio, M1 GPU)", qwen),
-}
-
-
-def available():
-    return {
-        "sensevoice": SV_DIR.is_dir() and (SV_DIR / "model.int8.onnx").is_file(),
-        "whisper": WHISPER_CLI.is_file() and WHISPER_MODEL.is_file(),
-        "qwen": QWEN_DIR.is_dir() and (QWEN_DIR / "model.safetensors").is_file(),
-    }
-
-
-def run_transcribe(args, progress=None):
-    progress = progress or (lambda f, label, engine=None: None)
-    raw = args.get("audio_path") or args.get("path")
-    if not raw:
-        raise ValueError("audio_path is required")
-    path = Path(os.path.expanduser(raw))
-    if not path.is_file():
-        raise ValueError(f"file not found: {path}")
-    for exe in (FFMPEG, FFPROBE):
-        if not Path(exe).is_file():
-            raise ValueError("ffmpeg/ffprobe not found; install with: brew install ffmpeg")
-    engine = args.get("engine") or "auto"
-    language = args.get("language") or "auto"
-    avail = available()
-    dur = duration(path)
-    if engine == "auto":
-        engine = "qwen" if dur <= 120 else "whisper"
-    if engine not in ENGINES:
-        raise ValueError(f"unknown engine {engine!r}; use auto, sensevoice, whisper, qwen")
-    if not avail.get(engine):
-        raise ValueError(f"engine {engine} unavailable (model missing); available={avail}")
-    started = time.perf_counter()
-    progress(0.02, "准备音频", engine)
-    with tempfile.TemporaryDirectory(prefix="stt-") as td:
-        wav, _ = as_wav16k(path, td, progress, dur)
-        text, segs = ENGINES[engine][1](wav, language, progress, dur, td)
-    progress(1.0, "完成")
-    took = time.perf_counter() - started
-    return {
-        "text": text,
-        "segments": segs,
-        "engine": engine,
-        "model": ENGINES[engine][0],
-        "audio_seconds": round(dur, 3),
-        "infer_seconds": round(took, 3),
-        "rtf": round(took / dur, 4) if dur else None,
-    }
-
-
-def tool_transcribe(args):
-    out = run_transcribe(args)
-    return {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": False}
-
-
-def tool_list_engines(_args):
-    avail = available()
-    doc = {
-        "engines": {k: {"available": avail.get(k), "model": v[0]} for k, v in ENGINES.items()},
-        "default_rule": "auto: <=120 s -> qwen, otherwise whisper",
-        "notes": {
-            "sensevoice": "fastest (~0.1 s for 5 s audio); lowercase English, weak on tech terms",
-            "whisper": "best long-file speed but no punctuation and 2 s fixed cost for short clips",
-            "qwen": "best terms/punctuation; ~0.3 s for 5 s, ~3 s cold load",
-        },
-        "models_dir": str(STT_ROOT),
-    }
-    return {"content": [{"type": "text", "text": json.dumps(doc, ensure_ascii=False, indent=2)}], "isError": False}
-
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transcription as T  # noqa: E402
 
 TOOLS = [
     {
@@ -243,102 +22,268 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "audio_path": {"type": "string", "description": "Absolute path (or ~/...) to a local media file"},
+                "audio_path": {"type": "string",
+                               "description": "Absolute path (or ~/...) to a local media file"},
                 "engine": {"type": "string", "enum": ["auto", "sensevoice", "whisper", "qwen"],
-                           "description": "auto (default), sensevoice (fastest), whisper (long files), qwen (best terms)"},
-                "language": {"type": "string", "description": "Language code for whisper, e.g. zh, en, auto"},
+                           "description": "auto (default), sensevoice (optional), "
+                                          "whisper (long files), qwen (best terms)"},
+                "language": {"type": "string",
+                             "description": "Language code for whisper, e.g. zh, en, auto"},
             },
             "required": ["audio_path"],
         },
     },
     {
         "name": "list_engines",
-        "description": "Report which local ASR engines and models are available and their tradeoffs.",
+        "description": "Report which local ASR engines are available and what they support.",
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
 
+_NOTES = {
+    "sensevoice": "fastest; optional model; no segment timestamps",
+    "whisper": "best long-file speed; real segment timestamps; no punctuation on real speech",
+    "qwen": "best terms/punctuation; real chunk timestamps; ~3 s cold load",
+}
 
-def handle(req):
-    method = req.get("method")
-    rid = req.get("id")
+
+def run_transcribe(args, task=None, event_sink=None):
+    """Run one request and return the v0.1-compatible dict."""
+    request = T.TranscriptionRequest(
+        audio_path=args.get("audio_path") or args.get("path") or "",
+        engine=args.get("engine") or "auto",
+        language=args.get("language") or "auto",
+    )
+    runner = T.TranscriptionRunner(T.build_engines())
+    result = runner.run(request, task=task, event_sink=event_sink)
+    return T.to_legacy_dict(result)
+
+
+def tool_transcribe(args):
+    try:
+        out = run_transcribe(args)
+        return {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}],
+                "isError": False}
+    except T.TranscriptionError as error:
+        payload = {"error": error.message, "code": error.code}
+        return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+                "isError": True}
+
+
+def tool_list_engines(_args):
+    doc = T.catalog()
+    doc["default_rule"] = "auto: <=120 s -> qwen, otherwise whisper"
+    doc["notes"] = _NOTES
+    return {"content": [{"type": "text", "text": json.dumps(doc, ensure_ascii=False, indent=2)}],
+            "isError": False}
+
+
+def handle(request):
+    method = request.get("method")
+    request_id = request.get("id")
     try:
         if method == "initialize":
-            p = req.get("params") or {}
-            return {"jsonrpc": "2.0", "id": rid, "result": {
-                "protocolVersion": p.get("protocolVersion") or "2025-06-18",
+            params = request.get("params") or {}
+            return {"jsonrpc": "2.0", "id": request_id, "result": {
+                "protocolVersion": params.get("protocolVersion") or "2025-06-18",
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "stt-local", "version": "1.0.0"},
+                "serverInfo": {"name": "stt-local", "version": "0.2.0"},
             }}
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
+            return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
         if method == "tools/call":
-            p = req.get("params") or {}
-            name = p.get("name")
-            args = p.get("arguments") or {}
+            params = request.get("params") or {}
+            name = params.get("name")
+            arguments = params.get("arguments") or {}
             if name == "transcribe":
-                return {"jsonrpc": "2.0", "id": rid, "result": tool_transcribe(args)}
+                return {"jsonrpc": "2.0", "id": request_id, "result": tool_transcribe(arguments)}
             if name == "list_engines":
-                return {"jsonrpc": "2.0", "id": rid, "result": tool_list_engines(args)}
+                return {"jsonrpc": "2.0", "id": request_id, "result": tool_list_engines(arguments)}
             raise ValueError(f"unknown tool {name!r}")
         if method in ("ping", "logging/setLevel"):
-            return {"jsonrpc": "2.0", "id": rid, "result": {}}
+            return {"jsonrpc": "2.0", "id": request_id, "result": {}}
         if method == "resources/list":
-            return {"jsonrpc": "2.0", "id": rid, "result": {"resources": []}}
+            return {"jsonrpc": "2.0", "id": request_id, "result": {"resources": []}}
+        if method == "resources/templates/list":
+            return {"jsonrpc": "2.0", "id": request_id, "result": {"resourceTemplates": []}}
         if method == "prompts/list":
-            return {"jsonrpc": "2.0", "id": rid, "result": {"prompts": []}}
+            return {"jsonrpc": "2.0", "id": request_id, "result": {"prompts": []}}
         raise LookupError(f"method not found: {method}")
-    except LookupError as e:
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": str(e)}}
-    except Exception as e:  # noqa: BLE001 - surface the real reason to the caller
-        log("error:", repr(e))
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(e)}}
+    except LookupError as error:
+        return {"jsonrpc": "2.0", "id": request_id,
+                "error": {"code": -32601, "message": str(error)}}
+    except Exception as error:  # noqa: BLE001 - surface the real reason to the caller
+        print("error:", repr(error), file=sys.stderr, flush=True)
+        return {"jsonrpc": "2.0", "id": request_id,
+                "error": {"code": -32603, "message": str(error)}}
 
 
 def main():
-    log("stt-local ready", str(STT_ROOT))
+    print("stt-local ready", str(T.resolve_store()), file=sys.stderr, flush=True)
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
         try:
-            req = json.loads(line)
+            request = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if req.get("id") is None:
+        if request.get("id") is None:
             continue
-        sys.stdout.write(json.dumps(handle(req), ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(handle(request), ensure_ascii=False) + "\n")
         sys.stdout.flush()
 
 
-def cli():
-    import argparse
-    ap = argparse.ArgumentParser(prog="server.py --cli")
-    ap.add_argument("audio_path")
-    ap.add_argument("--engine", "-e", default="auto")
-    ap.add_argument("--language", "-l", default="auto")
-    ap.add_argument("--progress", action="store_true")
-    a = ap.parse_args(sys.argv[2:])
+def engines_cli() -> int:
+    sys.stdout.write(json.dumps(T.catalog(), ensure_ascii=False) + "\n")
+    return 0
 
-    def emit(fraction, label, engine=None):
-        doc = {"fraction": round(float(fraction), 3), "label": label}
-        if engine:
-            doc["engine"] = engine
-        sys.stderr.write("@@PROGRESS " + json.dumps(doc, ensure_ascii=False) + "\n")
+
+def export_result_cli(argv) -> int:
+    parser = argparse.ArgumentParser(prog="server.py --export-result")
+    parser.add_argument("result_path")
+    parser.add_argument("--format", required=True, choices=["txt", "json", "srt", "vtt"])
+    parser.add_argument("--output", "-o")
+    args = parser.parse_args(argv)
+    try:
+        data = json.loads(Path(args.result_path).read_text())
+        result = T.TranscriptionResult.from_dict(data)
+        payload = T.export(result, args.format)
+    except T.TranscriptionError as error:
+        print(json.dumps({"error": error.message, "code": error.code},
+                         ensure_ascii=False), file=sys.stderr, flush=True)
+        return 1
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": str(error), "code": "invalid_result"},
+                         ensure_ascii=False), file=sys.stderr, flush=True)
+        return 1
+    if args.output:
+        try:
+            Path(args.output).write_text(payload)
+        except OSError as error:
+            print(json.dumps({"error": str(error), "code": "write_failed"},
+                             ensure_ascii=False), file=sys.stderr, flush=True)
+            return 1
+    else:
+        sys.stdout.write(payload)
+    return 0
+
+
+def _legacy_progress_emitter(task):
+    """Map unified events to the v0.1 @@PROGRESS lines the GUI parses."""
+
+    def emit(fraction, label):
+        document = {"fraction": round(float(fraction), 3), "label": label}
+        if task.engine:
+            document["engine"] = task.engine
+        sys.stderr.write("@@PROGRESS " + json.dumps(document, ensure_ascii=False) + "\n")
         sys.stderr.flush()
 
+    def sink(event):
+        if event.type == "state":
+            if event.state == "preprocessing":
+                emit(0.02, "准备音频")
+            elif event.state == "loading":
+                emit(0.12, "加载模型")
+            elif event.state == "transcribing":
+                emit(0.12, "识别中")
+            elif event.state == "completed":
+                emit(1.0, "完成")
+            return
+        if event.type != "progress":
+            return
+        if event.stage == "preprocessing":
+            emit(0.02 + 0.08 * (event.progress or 0.0), "转换音频")
+        elif event.stage == "transcribing":
+            if event.determinate:
+                emit(0.12 + 0.86 * (event.progress or 0.0), event.label or "识别中")
+            else:
+                emit(0.35, event.label or "识别中")
+
+    return sink
+
+
+def cli():
+    parser = argparse.ArgumentParser(prog="server.py --cli")
+    parser.add_argument("audio_path")
+    parser.add_argument("--engine", "-e", default="auto")
+    parser.add_argument("--language", "-l", default="auto")
+    parser.add_argument("--progress", action="store_true")
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--jsonl", action="store_true", dest="as_jsonl")
+    parser.add_argument("--export", choices=["txt", "json", "srt", "vtt"])
+    parser.add_argument("--output", "-o")
+    args = parser.parse_args(sys.argv[2:])
+
+    if args.as_json and args.as_jsonl:
+        parser.error("--json and --jsonl are mutually exclusive")
+    if args.as_jsonl and args.output:
+        parser.error("--jsonl writes to stdout and cannot be combined with --output")
+    if args.export and (args.as_json or args.as_jsonl):
+        parser.error("--export cannot be combined with --json/--jsonl")
+
+    request = T.TranscriptionRequest(
+        audio_path=args.audio_path, engine=args.engine, language=args.language)
+    task = T.TranscriptionTask(request)
+
+    def on_sigint(_signum, _frame):
+        task.cancel()
+
+    signal.signal(signal.SIGINT, on_sigint)
+
+    sinks = []
+    if args.progress:
+        sinks.append(_legacy_progress_emitter(task))
+    if args.as_jsonl:
+        def jsonl_sink(event):
+            print(json.dumps(event.to_dict(), ensure_ascii=False), flush=True)
+        sinks.append(jsonl_sink)
+
+    def combined_sink(event):
+        for sink in sinks:
+            sink(event)
+
     try:
-        out = run_transcribe({"audio_path": a.audio_path, "engine": a.engine,
-                              "language": a.language},
-                             progress=emit if a.progress else None)
-        print(json.dumps(out, ensure_ascii=False))
-    except Exception as e:  # noqa: BLE001
-        print(json.dumps({"error": str(e)}, ensure_ascii=False))
-        raise SystemExit(1)
+        result = T.TranscriptionRunner(T.build_engines()).run(
+            request, task=task, event_sink=combined_sink if sinks else None)
+    except T.TranscriptionError as error:
+        if args.as_jsonl:
+            print(json.dumps({"type": "error", "task_id": task.id, "code": error.code,
+                              "message": error.message}, ensure_ascii=False), flush=True)
+        else:
+            print(json.dumps({"error": error.message, "code": error.code},
+                             ensure_ascii=False))
+        return 130 if error.code == "cancelled" else 1
+
+    if args.as_jsonl:
+        print(json.dumps({"type": "result", "task_id": task.id,
+                          "result": result.to_dict()}, ensure_ascii=False), flush=True)
+        return 0
+
+    if args.export:
+        try:
+            payload = T.export(result, args.export)
+        except T.TranscriptionError as error:
+            print(json.dumps({"error": error.message, "code": error.code},
+                             ensure_ascii=False))
+            return 1
+    elif args.as_json:
+        payload = json.dumps(result.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    else:
+        payload = json.dumps(T.to_legacy_dict(result), ensure_ascii=False) + "\n"
+
+    if args.output:
+        Path(args.output).write_text(payload)
+    else:
+        sys.stdout.write(payload)
+    return 0
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--cli"]:
-        cli()
-    else:
-        main()
+        raise SystemExit(cli())
+    if sys.argv[1:2] == ["--engines"]:
+        raise SystemExit(engines_cli())
+    if sys.argv[1:2] == ["--export-result"]:
+        raise SystemExit(export_result_cli(sys.argv[2:]))
+    main()
