@@ -23,7 +23,8 @@ jobs:
       - name: GUI protocol self-test
         run: |
           swiftc -O -swift-version 5 -parse-as-library -o "$RUNNER_TEMP/gui-selftest" \
-            app/Types.swift app/Backend.swift tests/GuiSelfTest.swift
+            app/Types.swift app/Backend.swift app/QueueLogic.swift app/HistoryStore.swift \
+            tests/GuiSelfTest.swift
           "$RUNNER_TEMP/gui-selftest"
 
       - name: Build app

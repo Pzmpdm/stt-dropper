@@ -23,13 +23,16 @@ struct ContentView: View {
         .onAppear { model.handleLaunchArgs() }
         .onChange(of: model.engine) { _, newValue in
             UserDefaults.standard.set(newValue, forKey: "engine")
-            model.startQueued()
+            model.updateWaitingEngine()
         }
         .onChange(of: model.showSegments) { _, newValue in
             UserDefaults.standard.set(newValue, forKey: "showSegments")
         }
         .sheet(isPresented: $model.showSettings) {
             SettingsView(model: model)
+        }
+        .sheet(isPresented: $model.showHistory) {
+            HistoryView(model: model)
         }
         .alert("导出失败", isPresented: Binding(
             get: { model.exportError != nil },
@@ -59,6 +62,13 @@ struct ContentView: View {
             .labelsHidden()
             .frame(width: 330)
             .disabled(model.isRunning)
+            Button {
+                model.presentHistory()
+            } label: {
+                Image(systemName: "clock.arrow.circlepath")
+            }
+            .buttonStyle(.borderless)
+            .help("历史记录")
             Button {
                 model.showSettings = true
             } label: {
@@ -94,11 +104,11 @@ struct ContentView: View {
                 Circle().fill(statusColor("available")).frame(width: 7, height: 7)
                 Text("自动：根据音频时长选择引擎").font(.caption).foregroundStyle(.secondary)
             }
-            if let message = model.exportMessage {
-                Spacer()
+            Spacer()
+            if let notice = model.notice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            } else if let message = model.exportMessage {
                 Text(message).font(.caption).foregroundStyle(.secondary)
-            } else {
-                Spacer()
             }
         }
         .frame(height: 16)
@@ -180,6 +190,9 @@ struct ContentView: View {
             .keyboardShortcut(".", modifiers: .command)
             .disabled(!model.isRunning)
 
+            Button("清空等待") { model.clearWaiting() }
+                .disabled(model.waitingCount == 0)
+
             Toggle("分段显示", isOn: $model.showSegments)
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -247,6 +260,14 @@ struct ItemCard: View {
                     .lineLimit(1).truncationMode(.middle)
                 stateBadge
                 Spacer()
+                if item.state == .waiting {
+                    queueMenu
+                }
+                if item.state == .failed {
+                    Button("重试") { model.retry(item.id) }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
                 if item.result != nil {
                     Button {
                         model.copy(item)
@@ -306,20 +327,22 @@ struct ItemCard: View {
 
     @ViewBuilder private var metaLine: some View {
         HStack(spacing: 12) {
+            Text(engineLabel(item.result?.engine ?? item.engine))
+            if let audio = item.result?.audioSeconds ?? item.audioSeconds {
+                Text(String(format: "%.1f s 音频", audio))
+            }
             if let result = item.result {
-                Text(engineLabel(result.engine))
-                Text(String(format: "%.1f s 音频", result.audioSeconds))
                 Text(String(format: "%.1f s 转写", result.inferSeconds))
                 if let language = result.language {
                     Text(language.uppercased())
                 }
-            } else {
-                Text(engineLabel(model.engine == "auto" ? "auto" : model.engine))
-                if let start = item.startedAt {
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text("已用 \(elapsedText(from: start))")
-                    }
+            } else if let start = item.startedAt {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text("已用 \(elapsedText(from: start))")
                 }
+            }
+            if let size = model.fileSizeText(item) {
+                Text(size)
             }
             Spacer()
         }
@@ -382,6 +405,20 @@ struct ItemCard: View {
                 }
             }
         }
+    }
+
+    private var queueMenu: some View {
+        Menu {
+            Button("上移等待任务") { model.moveWaiting(item.id, offset: -1) }
+            Button("下移等待任务") { model.moveWaiting(item.id, offset: 1) }
+            Divider()
+            Button("删除等待任务", role: .destructive) { model.removeWaiting(item.id) }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("队列操作")
     }
 
     private var exportMenu: some View {
@@ -488,5 +525,272 @@ struct SettingsView: View {
         case "unavailable": return .red
         default: return .orange
         }
+    }
+}
+
+struct HistoryView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("历史记录").font(.title3.weight(.semibold))
+                Text("\(model.history.count) 条").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索文件名或转写内容", text: Binding(
+                    get: { model.historyQuery },
+                    set: { model.setHistoryQuery($0) }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 260)
+                Button("刷新") { model.loadHistory() }
+                Button("清空历史", role: .destructive) { model.clearHistoryConfirm = true }
+                    .disabled(model.history.isEmpty)
+                Button("关闭") { model.showHistory = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+            if let error = model.historyError {
+                Text(error).font(.caption).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+            }
+            Divider()
+            HSplitView {
+                historyList
+                    .frame(minWidth: 300, idealWidth: 340)
+                detail
+                    .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(width: 1000, height: 620)
+        .confirmationDialog("清空全部历史记录？", isPresented: $model.clearHistoryConfirm) {
+            Button("清空全部", role: .destructive) { model.clearHistory() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会删除历史索引与转写结果文件，不会删除模型或原始音视频。正在队列中的任务会保留。")
+        }
+    }
+
+    @ViewBuilder private var historyList: some View {
+        if model.filteredHistory.isEmpty {
+            VStack(spacing: 8) {
+                Spacer()
+                Image(systemName: model.history.isEmpty ? "clock" : "magnifyingglass")
+                    .font(.system(size: 26)).foregroundStyle(.tertiary)
+                Text(model.history.isEmpty ? "还没有历史记录" : "没有匹配记录")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            List(selection: Binding(
+                get: { model.selectedHistoryID },
+                set: { model.selectHistory($0) }
+            )) {
+                ForEach(model.filteredHistory) { record in
+                    HistoryRow(record: record)
+                        .tag(record.taskID)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let record = model.historySelectedRecord {
+            HistoryDetailView(model: model, record: record)
+        } else {
+            VStack(spacing: 8) {
+                Spacer()
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 30)).foregroundStyle(.tertiary)
+                Text("选择一条历史记录查看转写结果").foregroundStyle(.secondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct HistoryRow: View {
+    let record: HistoryRecord
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: record.isCompleted ? "doc.text" : "exclamationmark.triangle")
+                .foregroundStyle(record.isCompleted ? Color.accentColor : Color.red)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(record.filename)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1).truncationMode(.middle)
+                Text("\(engineName(record.engine)) · \(duration(record.audioSeconds)) · \(record.completedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption2).foregroundStyle(.secondary)
+                if let excerpt = record.excerpt, !excerpt.isEmpty {
+                    Text(excerpt).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                } else if !record.isCompleted, let error = record.error {
+                    Text(error).font(.caption2).foregroundStyle(.red).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if !record.isCompleted {
+                Text("失败").font(.caption2).foregroundStyle(.red)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func engineName(_ engine: String) -> String {
+        switch engine {
+        case "auto": return "自动"
+        case "whisper": return "Whisper"
+        case "qwen": return "Qwen3-ASR"
+        case "sensevoice": return "SenseVoice"
+        default: return engine
+        }
+    }
+
+    private func duration(_ seconds: Double?) -> String {
+        guard let seconds else { return "时长未知" }
+        if seconds >= 60 {
+            return String(format: "%d 分 %02d 秒", Int(seconds) / 60, Int(seconds) % 60)
+        }
+        return String(format: "%.1f 秒", seconds)
+    }
+}
+
+private struct HistoryDetailView: View {
+    @ObservedObject var model: AppModel
+    let record: HistoryRecord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.filename).font(.headline).lineLimit(2)
+                    HStack(spacing: 10) {
+                        Text(record.isCompleted ? "完成" : "失败")
+                            .font(.caption).foregroundStyle(record.isCompleted ? .green : .red)
+                        Text(engineName(record.engine))
+                        Text(record.completedAt.formatted(date: .abbreviated, time: .shortened))
+                        Text(durationText)
+                        if let language = record.language {
+                            Text(language.uppercased())
+                        }
+                    }
+                    .font(.caption2).foregroundStyle(.secondary)
+                    Text(record.filePath)
+                        .font(.caption2).foregroundStyle(.tertiary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                if model.historyResult != nil {
+                    Button {
+                        model.copyHistory(record)
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.borderless).font(.caption)
+                    exportMenu
+                }
+                Button(role: .destructive) {
+                    model.deleteHistory(record)
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+                .buttonStyle(.borderless).font(.caption)
+                .disabled(model.isHistoryProtected(record))
+                .help(model.isHistoryProtected(record) ? "任务正在队列中，不能删除" : "删除这条历史与结果文件")
+            }
+            .padding(14)
+            Divider()
+
+            if let error = model.historyDetailError {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 24)).foregroundStyle(.orange)
+                    Text(error).font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(20)
+            } else if let result = model.historyResult {
+                ScrollView {
+                    if model.showSegments, let segments = result.segments, !segments.isEmpty {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                                HStack(alignment: .top, spacing: 10) {
+                                    Text(timecode(segment.start))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 66, alignment: .leading)
+                                    Text(segment.text)
+                                        .font(.system(size: 13))
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                        .padding(14)
+                    } else {
+                        Text(result.text)
+                            .font(.system(size: 13))
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                    }
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var exportMenu: some View {
+        Menu {
+            ForEach(ExportFormat.allCases) { format in
+                Button(format.title) {
+                    model.exportHistory(record, format: format)
+                }
+                .disabled(model.historyResult == nil
+                          || (format.requiresSegments && !(model.historyResult?.hasSegments ?? false)))
+            }
+        } label: {
+            Label("导出", systemImage: "square.and.arrow.down")
+        }
+        .menuStyle(.borderlessButton).font(.caption).fixedSize()
+    }
+
+    private func engineName(_ engine: String) -> String {
+        switch engine {
+        case "auto": return "自动"
+        case "whisper": return "Whisper"
+        case "qwen": return "Qwen3-ASR"
+        case "sensevoice": return "SenseVoice"
+        default: return engine
+        }
+    }
+
+    private var durationText: String {
+        guard let seconds = record.audioSeconds else { return "时长未知" }
+        if seconds >= 60 {
+            return String(format: "%d 分 %02d 秒", Int(seconds) / 60, Int(seconds) % 60)
+        }
+        return String(format: "%.1f 秒", seconds)
+    }
+
+    private func timecode(_ value: Double) -> String {
+        let total = max(0, value)
+        let hours = Int(total) / 3600
+        let minutes = (Int(total) % 3600) / 60
+        let seconds = Int(total) % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
     }
 }

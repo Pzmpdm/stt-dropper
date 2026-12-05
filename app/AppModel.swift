@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -16,6 +17,16 @@ final class AppModel: ObservableObject {
     @Published var exportMessage: String?
     @Published var isRunning = false
     @Published var expandedItems: Set<UUID> = []
+    @Published var notice: String?
+    @Published var history: [HistoryRecord] = []
+    @Published var filteredHistory: [HistoryRecord] = []
+    @Published var historyQuery = ""
+    @Published var historyError: String?
+    @Published var showHistory = false
+    @Published var selectedHistoryID: String?
+    @Published var historyResult: TranscriptionResult?
+    @Published var historyDetailError: String?
+    @Published var clearHistoryConfirm = false
 
     let root: String
     private var run: TranscriptionRun?
@@ -28,6 +39,9 @@ final class AppModel: ObservableObject {
     private var launchHandled = false
     private var terminationObserver: NSObjectProtocol?
     private var activityToken: NSObjectProtocol?
+    private var historyStore: HistoryStore?
+    private var pendingHistoryWrites = 0
+    private var historySearchToken = UUID()
 
     // Internal automation hooks (used by the GUI smoke test, not shown in the UI).
     var autoQuit = false
@@ -37,12 +51,21 @@ final class AppModel: ObservableObject {
     var exportAfter: String?
     var exportTo: String?
     var cancelAfter: Double?
+    var retryFailedOnce = false
 
     init(root: String = BackendRoot.resolve(), refresh: Bool = true) {
         self.root = root
         self.engine = UserDefaults.standard.string(forKey: "engine") ?? "auto"
         self.showSegments = (UserDefaults.standard.object(forKey: "showSegments") as? Bool) ?? true
         if refresh {
+            do {
+                let store = try HistoryStore()
+                historyStore = store
+                history = try store.load()
+                filteredHistory = history
+            } catch {
+                historyError = error.localizedDescription
+            }
             refreshEngines()
         }
         terminationObserver = NotificationCenter.default.addObserver(
@@ -64,16 +87,30 @@ final class AppModel: ObservableObject {
         engine == "auto" ? nil : engineInfo(engine)
     }
 
-    var engineReady: Bool {
-        if engine == "auto" {
+    func engineReady(for name: String) -> Bool {
+        if name == "auto" {
             return engines.isEmpty || engines.contains(where: { $0.available })
         }
-        guard let info = engineInfo(engine) else { return engines.isEmpty }
+        guard let info = engineInfo(name) else { return engines.isEmpty }
         return info.available
     }
 
+    var engineReady: Bool {
+        engineReady(for: engine)
+    }
+
     var canStart: Bool {
-        !isRunning && engineReady && items.contains(where: { $0.state == .waiting })
+        guard !isRunning, let next = QueueLogic.nextWaiting(items) else { return false }
+        return engineReady(for: next.engine)
+    }
+
+    var waitingCount: Int {
+        QueueLogic.waitingCount(items)
+    }
+
+    var historySelectedRecord: HistoryRecord? {
+        guard let id = selectedHistoryID else { return nil }
+        return history.first { $0.taskID == id }
     }
 
     var completedCount: Int {
@@ -111,10 +148,61 @@ final class AppModel: ObservableObject {
 
     func add(urls: [URL]) {
         guard !urls.isEmpty else { return }
+        var duplicates = 0
+        notice = nil
         for url in urls {
-            items.append(TranscriptionItem(url: url))
+            if QueueLogic.isDuplicate(url, in: items) {
+                duplicates += 1
+                continue
+            }
+            let item = TranscriptionItem(
+                url: url, engine: engine,
+                fileSize: Self.fileSize(url),
+                audioSeconds: nil)
+            items.append(item)
+            probeDuration(itemID: item.id, url: url)
+        }
+        if duplicates > 0 {
+            notice = "已跳过 \(duplicates) 个重复文件"
         }
         pump()
+    }
+
+    func updateWaitingEngine() {
+        for index in items.indices where items[index].state == .waiting {
+            items[index].engine = engine
+        }
+        pump()
+    }
+
+    func removeWaiting(_ id: UUID) {
+        let before = items.count
+        items = QueueLogic.removingWaiting(id, from: items)
+        if items.count != before {
+            notice = "已删除等待任务"
+        }
+    }
+
+    func clearWaiting() {
+        let removed = QueueLogic.waitingCount(items)
+        items = QueueLogic.clearingWaiting(items)
+        if removed > 0 {
+            notice = "已清空 \(removed) 个等待任务"
+        }
+    }
+
+    func moveWaiting(_ id: UUID, offset: Int) {
+        items = QueueLogic.movingWaiting(id, offset: offset, in: items)
+    }
+
+    func retry(_ id: UUID) {
+        items = QueueLogic.retrying(id, in: items)
+        pump()
+    }
+
+    func fileSizeText(_ item: TranscriptionItem) -> String? {
+        guard let size = item.fileSize else { return nil }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 
     func startQueued() {
@@ -122,18 +210,19 @@ final class AppModel: ObservableObject {
     }
 
     func pump() {
-        guard run == nil, engineReady else { return }
-        guard let index = items.firstIndex(where: { $0.state == .waiting }) else {
+        guard run == nil else { return }
+        guard let next = QueueLogic.nextWaiting(items) else {
             quitIfDone()
             return
         }
-        start(itemID: items[index].id)
+        guard engineReady(for: next.engine) else { return }
+        start(itemID: next.id)
     }
 
     private func start(itemID: UUID) {
         guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
         let url = items[index].url
-        let engineName = engine
+        let engineName = items[index].engine
         items[index].state = .waiting
         items[index].phase = "等待"
         items[index].progress = nil
@@ -182,6 +271,7 @@ final class AppModel: ObservableObject {
             self.activeItemID = nil
             self.isRunning = false
             endActivity()
+            persistHistory(items[index], result: nil)
             pump()
             return
         }
@@ -274,6 +364,7 @@ final class AppModel: ObservableObject {
             item.result = result
             item.state = .completed
             item.phase = "完成"
+            item.audioSeconds = result.audioSeconds
             items[index] = item
             didReceiveResult(itemID: itemID, result: result)
 
@@ -332,6 +423,7 @@ final class AppModel: ObservableObject {
         forceTimer?.cancel()
         forceTimer = nil
 
+        var retryAfterExit = false
         if let index = items.firstIndex(where: { $0.id == itemID }) {
             var item = items[index]
             if cancelRequested || item.state == .cancelled {
@@ -362,6 +454,11 @@ final class AppModel: ObservableObject {
                 item.workdir = nil
             }
             items[index] = item
+            if item.state == .completed, let result = item.result {
+                persistHistory(item, result: result)
+            } else if item.state == .failed {
+                persistHistory(item, result: nil)
+            }
         }
 
         self.run = nil
@@ -457,15 +554,202 @@ final class AppModel: ObservableObject {
         return !format.requiresSegments || result.hasSegments
     }
 
+    // MARK: - History
+
+    func presentHistory() {
+        showHistory = true
+        if selectedHistoryID == nil, let first = filteredHistory.first {
+            selectHistory(first.taskID)
+        }
+    }
+
+    func loadHistory() {
+        guard let store = historyStore else { return }
+        do {
+            history = try store.load()
+            historyError = nil
+            if historyQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                filteredHistory = history
+            } else {
+                setHistoryQuery(historyQuery)
+            }
+        } catch {
+            historyError = error.localizedDescription
+        }
+    }
+
+    func setHistoryQuery(_ query: String) {
+        historyQuery = query
+        let token = UUID()
+        historySearchToken = token
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let store = historyStore else {
+            filteredHistory = history
+            return
+        }
+        let records = history
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let matches = store.search(trimmed, in: records)
+            DispatchQueue.main.async {
+                guard let self, self.historySearchToken == token else { return }
+                self.filteredHistory = matches
+            }
+        }
+    }
+
+    func selectHistory(_ id: String?) {
+        selectedHistoryID = id
+        historyResult = nil
+        historyDetailError = nil
+        guard let id, let record = history.first(where: { $0.taskID == id }) else { return }
+        guard record.isCompleted else {
+            historyDetailError = record.error ?? "任务失败"
+            return
+        }
+        guard let store = historyStore else { return }
+        do {
+            historyResult = try store.result(for: record)
+        } catch {
+            historyDetailError = error.localizedDescription
+        }
+    }
+
+    func isHistoryProtected(_ record: HistoryRecord) -> Bool {
+        guard let uuid = UUID(uuidString: record.taskID) else { return false }
+        return QueueLogic.nonTerminalIDs(items).contains(uuid)
+    }
+
+    func deleteHistory(_ record: HistoryRecord) {
+        guard let store = historyStore else { return }
+        guard !isHistoryProtected(record) else {
+            historyError = "任务正在队列中，不能删除历史"
+            return
+        }
+        do {
+            try store.delete(record.taskID, protectedIDs: [])
+            if selectedHistoryID == record.taskID {
+                selectedHistoryID = nil
+                historyResult = nil
+            }
+            loadHistory()
+        } catch {
+            historyError = error.localizedDescription
+        }
+    }
+
+    func clearHistory() {
+        guard let store = historyStore else { return }
+        let protected = Set(QueueLogic.nonTerminalIDs(items).map { $0.uuidString })
+        do {
+            try store.clear(protectedIDs: protected)
+            selectedHistoryID = nil
+            historyResult = nil
+            loadHistory()
+        } catch {
+            historyError = error.localizedDescription
+        }
+    }
+
+    func exportHistory(_ record: HistoryRecord, format: ExportFormat) {
+        guard let store = historyStore else { return }
+        do {
+            let result = try store.result(for: record)
+            exportResult(result, format: format, suggestedName: record.filename)
+        } catch {
+            historyError = error.localizedDescription
+        }
+    }
+
+    func copyHistory(_ record: HistoryRecord) {
+        guard let store = historyStore, let result = try? store.result(for: record) else {
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(result.text, forType: .string)
+        exportMessage = "已复制历史文本"
+    }
+
+    func historyRecord(for id: String?) -> HistoryRecord? {
+        guard let id else { return nil }
+        return history.first { $0.taskID == id }
+    }
+
+    private func persistHistory(_ item: TranscriptionItem, result: TranscriptionResult?) {
+        guard let store = historyStore else { return }
+        let excerpt: String? = result.map { transcription in
+            let collapsed = transcription.text
+                .split(whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            return String(collapsed.prefix(180))
+        }
+        let record = HistoryRecord(
+            taskID: item.id.uuidString,
+            filename: item.url.lastPathComponent,
+            filePath: item.url.path,
+            engine: result?.engine ?? item.engine,
+            status: result == nil ? "failed" : "completed",
+            createdAt: item.createdAt,
+            completedAt: Date(),
+            audioSeconds: result?.audioSeconds ?? item.audioSeconds,
+            inferSeconds: result?.inferSeconds,
+            language: result?.language,
+            resultPath: nil,
+            error: result == nil ? item.errorMessage : nil,
+            fileSize: item.fileSize,
+            excerpt: excerpt)
+        pendingHistoryWrites += 1
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var writeError: String?
+            do {
+                try store.save(record: record, result: result)
+            } catch {
+                writeError = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pendingHistoryWrites = max(0, self.pendingHistoryWrites - 1)
+                if let writeError {
+                    self.historyError = writeError
+                } else {
+                    self.loadHistory()
+                }
+                self.quitIfDone()
+            }
+        }
+    }
+
+    private func probeDuration(itemID: UUID, url: URL) {
+        Task { [weak self] in
+            let asset = AVURLAsset(url: url)
+            guard let duration = try? await asset.load(.duration) else { return }
+            let seconds = CMTimeGetSeconds(duration)
+            guard seconds.isFinite, seconds > 0 else { return }
+            guard let self, let index = self.items.firstIndex(where: { $0.id == itemID }) else {
+                return
+            }
+            self.items[index].audioSeconds = seconds
+        }
+    }
+
+    private static func fileSize(_ url: URL) -> Int64? {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return values?.fileSize.map(Int64.init)
+    }
+
     func export(_ itemID: UUID, format: ExportFormat) {
         guard let item = items.first(where: { $0.id == itemID }),
               let result = item.result,
               !format.requiresSegments || result.hasSegments else { return }
+        exportResult(result, format: format, suggestedName: item.url.lastPathComponent)
+    }
 
+    func exportResult(_ result: TranscriptionResult, format: ExportFormat,
+                      suggestedName: String) {
+        guard !format.requiresSegments || result.hasSegments else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = defaultName(for: item.url, format: format)
+        panel.nameFieldStringValue = defaultName(for: suggestedName, format: format)
         panel.allowedContentTypes = contentTypes(for: format)
         if panel.runModal() == .OK, let url = panel.url {
             performExport(result, format: format, to: url)
@@ -501,8 +785,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func defaultName(for url: URL, format: ExportFormat) -> String {
-        let base = url.deletingPathExtension().lastPathComponent
+    private func defaultName(for filename: String, format: ExportFormat) -> String {
+        let base = (filename as NSString).deletingPathExtension
         return "\(base.isEmpty ? "transcript" : base).\(format.fileExtension)"
     }
 
@@ -536,11 +820,22 @@ final class AppModel: ObservableObject {
         if let value = argumentValue("--cancel-after", in: args), let seconds = Double(value) {
             cancelAfter = seconds
         }
+        retryFailedOnce = args.contains("--retry-failed")
         outPath = argumentValue("--out", in: args)
         outDir = argumentValue("--out-dir", in: args)
         saveResultPath = argumentValue("--save-result", in: args)
         exportAfter = argumentValue("--export-after", in: args)
         exportTo = argumentValue("--export-to", in: args)
+        if args.contains("--show-history") {
+            presentHistory()
+        }
+        if let dumpPath = argumentValue("--dump-history", in: args) {
+            if let data = try? HistoryStore.encodeRecords(history) {
+                try? data.write(to: URL(fileURLWithPath: dumpPath), options: .atomic)
+            }
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return
+        }
 
         let files = argumentValues("--file", in: args)
         if !files.isEmpty {
@@ -584,7 +879,7 @@ final class AppModel: ObservableObject {
     }
 
     private func quitIfDone() {
-        guard autoQuit, run == nil, !exportInFlight else { return }
+        guard autoQuit, run == nil, !exportInFlight, pendingHistoryWrites == 0 else { return }
         guard !items.contains(where: { $0.state == .waiting }) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             NSApp.terminate(nil)

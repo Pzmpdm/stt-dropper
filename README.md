@@ -36,6 +36,9 @@ MCP client ──stdio──▶ server/server.py
   engine has no real timestamps.
 - **Engine status** comes from the backend (`--engines`); capabilities drive timestamp
   and subtitle-export availability instead of a hardcoded table.
+- **Queue & history**: batch add, one-at-a-time processing, remove/reorder/clear waiting,
+  retry failed tasks, and local persistent history with search, reopen and export.
+  Opening history never re-runs ASR.
 - **Private by construction**: no network calls during inference.
 
 ## Install
@@ -162,9 +165,10 @@ inventing a timeline. `--export-result` reuses a saved result and never loads a 
 
 ## Architecture
 
-- `app/` — SwiftUI UI, JSONL event reader (stdout/stderr on separate queues), engine
-  catalog, two-stage cancellation and result exports. It shells out to the backend and
-  never links a model. `main.swift` is the entry point; `AppModel.swift` owns the queue.
+- `app/` — SwiftUI UI, JSONL event reader (stdout/stderr on separate threads), engine
+  catalog, serial task queue, two-stage cancellation, per-record history and result
+  exports. It shells out to the backend and never links a model. `main.swift` is the
+  entry point; `AppModel.swift` owns the queue and `HistoryStore.swift` the manifests.
 - `server/transcription.py` — unified core: engine adapters, task lifecycle,
   progress/cancellation, result schema and TXT/JSON/SRT/VTT exporters.
 - `server/server.py` — MCP/CLI facade; keeps the v0.1 JSON and `@@PROGRESS` contract.

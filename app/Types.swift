@@ -145,6 +145,10 @@ enum JSONCoding {
 struct TranscriptionItem: Identifiable {
     let id: UUID
     let url: URL
+    var engine: String
+    let createdAt: Date
+    let fileSize: Int64?
+    var audioSeconds: Double?
     var state: TaskState
     var phase: String
     var progress: Double?
@@ -155,13 +159,19 @@ struct TranscriptionItem: Identifiable {
     var isCancelling: Bool
     var workdir: String?
 
-    init(url: URL, state: TaskState = .waiting, phase: String = "等待",
-         progress: Double? = nil, determinate: Bool = false,
+    init(id: UUID = UUID(), url: URL, engine: String = "auto",
+         createdAt: Date = Date(), fileSize: Int64? = nil,
+         audioSeconds: Double? = nil, state: TaskState = .waiting,
+         phase: String = "等待", progress: Double? = nil, determinate: Bool = false,
          startedAt: Date? = nil, result: TranscriptionResult? = nil,
          errorMessage: String? = nil, isCancelling: Bool = false,
          workdir: String? = nil) {
-        self.id = UUID()
+        self.id = id
         self.url = url
+        self.engine = engine
+        self.createdAt = createdAt
+        self.fileSize = fileSize
+        self.audioSeconds = audioSeconds
         self.state = state
         self.phase = phase
         self.progress = progress
@@ -171,6 +181,68 @@ struct TranscriptionItem: Identifiable {
         self.errorMessage = errorMessage
         self.isCancelling = isCancelling
         self.workdir = workdir
+    }
+}
+
+struct HistoryRecord: Codable, Identifiable {
+    let schemaVersion: String
+    let taskID: String
+    let filename: String
+    let filePath: String
+    let engine: String
+    let status: String
+    let createdAt: Date
+    let completedAt: Date
+    let audioSeconds: Double?
+    let inferSeconds: Double?
+    let language: String?
+    let resultPath: String?
+    let error: String?
+    let fileSize: Int64?
+    let excerpt: String?
+
+    var id: String { taskID }
+    var isCompleted: Bool { status == "completed" }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case taskID = "task_id"
+        case filename
+        case filePath = "file_path"
+        case engine
+        case status
+        case createdAt = "created_at"
+        case completedAt = "completed_at"
+        case audioSeconds = "audio_seconds"
+        case inferSeconds = "infer_seconds"
+        case language
+        case resultPath = "result_path"
+        case error
+        case fileSize = "file_size"
+        case excerpt
+    }
+
+    init(schemaVersion: String = "1.0", taskID: String, filename: String,
+         filePath: String, engine: String, status: String,
+         createdAt: Date, completedAt: Date = Date(),
+         audioSeconds: Double? = nil, inferSeconds: Double? = nil,
+         language: String? = nil, resultPath: String? = nil,
+         error: String? = nil, fileSize: Int64? = nil, excerpt: String? = nil) {
+        self.schemaVersion = schemaVersion
+        self.taskID = taskID
+        self.filename = filename
+        self.filePath = filePath
+        self.engine = engine
+        self.status = status
+        self.createdAt = createdAt
+        self.completedAt = completedAt
+        self.audioSeconds = audioSeconds
+        self.inferSeconds = inferSeconds
+        self.language = language
+        self.resultPath = resultPath
+        self.error = error
+        self.fileSize = fileSize
+        self.excerpt = excerpt
     }
 }
 

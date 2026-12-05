@@ -33,8 +33,10 @@ app/
   main.swift          App entry, appearance handling
   Types.swift         event/result/capability models
   Backend.swift       --engines query, JSONL process reader, export runner
-  AppModel.swift      queue, cancellation, exports, launch hooks
-  Views.swift         SwiftUI views (main window, cards, settings)
+  AppModel.swift      queue, cancellation, history writes, exports, launch hooks
+  QueueLogic.swift    pure queue operations (dedupe, remove, move, retry)
+  HistoryStore.swift  per-record JSON manifests + atomic result files
+  Views.swift         SwiftUI views (main window, cards, history, settings)
   Info.plist
 server/
   transcription.py    unified core: engines, task lifecycle, exports
@@ -43,7 +45,7 @@ server/
 tools/makeicon.swift  build-time icon generator
 tests/
   test_transcription.py       Python unit tests (no models, no ffmpeg)
-  GuiSelfTest.swift           JSONL parser / force-kill checks
+  GuiSelfTest.swift           JSONL, queue, history and force-kill checks
   integration_real_models.py  real models, opt-in
 docs/gui-light.png, gui-dark.png
 skills/               transcribe-local, stt-setup (installed opt-in)
@@ -154,7 +156,51 @@ legacy JSON for live state.
   disabled when the result has no segments.
 - Launch hooks used by automation and tests: `--file` (repeatable), `--engine`,
   `--out`, `--out-dir`, `--save-result`, `--export-after`, `--export-to`,
-  `--cancel-after`, `--auto-quit`, `--appearance light|dark`.
+  `--cancel-after`, `--retry-failed`, `--auto-quit`, `--appearance light|dark`,
+  `--show-history`, `--dump-history PATH`.
+
+## Queue and persistent history (v0.2 Phase 3)
+
+Queue:
+
+- `AppModel` owns `[TranscriptionItem]`; exactly one `TranscriptionRun` at a time.
+  Starting the next item happens only after the current process exits.
+- Each item captures its engine when added. Changing the picker updates only waiting
+  items, so started/completed items keep the engine that produced their result.
+- `QueueLogic` is pure and unit-tested: dedupe by canonical path among non-terminal
+  items, remove/clear waiting only, move waiting up/down, next waiting, retry failed.
+- A failed item is retried with the same item UUID; the resulting history write updates
+  the existing failed record instead of creating a second one.
+- Duplicate paths are skipped while a matching item is waiting/running; a terminal item
+  can be added again as a new task. Cancelling the current task auto-starts the next.
+- The GUI gets duration from `AVURLAsset` and size from `URLResourceValues`; it does not
+  spawn ffprobe just to populate the queue.
+
+History storage (`~/Library/Application Support/stt-dropper/history/`):
+
+```
+records/<task-uuid>.json    one manifest per terminal task (schema_version 1.0)
+results/<task-uuid>.json    unified TranscriptionResult, no audio
+```
+
+There is deliberately no monolithic `index.json`. One corrupt manifest can be
+quarantined without losing every record; listing scans manifests (small, local) and
+sorts by `completed_at` with fractional-second ISO-8601. Writes use `Data.write(.atomic)`.
+
+- Only `completed` and `failed` tasks are written, after the backend process exits.
+  Cancelled/running tasks never create a success record.
+- Result file is written before the manifest; if the manifest write fails the result is
+  removed. A completed manifest is immutable: retries/duplicate callbacks cannot
+  overwrite it. A failed manifest may be updated by the same task UUID on retry.
+- Missing result files are kept visible with a `result_missing` error; corrupt manifests
+  are moved to `records/quarantine/`; orphan results are ignored and removed by clear.
+- Delete and clear refuse IDs that are non-terminal in the queue. They only touch
+  `records/` and `results/`, never models, `config.json`, or source audio.
+- The original audio path is stored as metadata only; audio is never copied.
+- History search reads result text on a background queue (filename match is cheap).
+- History export encodes the stored result and calls `--export-result`; no audio path is
+  passed, so opening/exporting history never loads a model or runs ASR.
+- Launch hooks for tests: `--show-history`, `--dump-history PATH`.
 
 ## Model store and configuration
 
@@ -178,7 +224,8 @@ vtool -show-build "$HOME/Applications/视频转文字.app/Contents/MacOS/STTDrop
 ```sh
 python3 -m unittest discover -s tests -v          # unit tests, no models/ffmpeg
 swiftc -O -swift-version 5 -parse-as-library -o /tmp/gui-selftest \
-  app/Types.swift app/Backend.swift tests/GuiSelfTest.swift
+  app/Types.swift app/Backend.swift app/QueueLogic.swift app/HistoryStore.swift \
+  tests/GuiSelfTest.swift
 /tmp/gui-selftest                                 # live/fragmented JSONL, force kill
 STT_RUN_INTEGRATION=1 STT_TEST_AUDIO=/path/clip.wav \
   python3 -m unittest tests.integration_real_models -v   # real models, opt-in

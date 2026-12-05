@@ -35,6 +35,8 @@ MCP 客户端 ──stdio──▶ server/server.py
 - **导出**：统一结果可导出 TXT、JSON、SRT、VTT；没有真实时间戳的引擎不会生成字幕时间轴。
 - **引擎状态**来自后端 `--engines`，时间戳与字幕导出能力由真实 capabilities 决定，
   不在 Swift 里硬编码。
+- **队列与历史**：批量添加、串行处理、删除/调整等待顺序、清空等待、失败重试；
+  完成/失败记录本地持久化，可搜索、重新打开和导出，打开历史不会重新跑 ASR。
 - **默认私密**：推理阶段不产生任何网络请求。
 
 ## 安装
@@ -158,8 +160,8 @@ STT="$HOME/.local/share/stt"
 ## 架构
 
 - `app/` — SwiftUI 界面、JSONL 事件读取（stdout/stderr 独立线程）、引擎状态查询、
-  两级取消和结果导出；通过子进程调用后端，不链接模型。`main.swift` 是入口，
-  `AppModel.swift` 管理队列。
+  串行任务队列、两级取消、逐任务历史与结果导出；通过子进程调用后端，不链接模型。
+  `main.swift` 是入口，`AppModel.swift` 管理队列，`HistoryStore.swift` 管理清单。
 - `server/transcription.py` — 统一核心：引擎适配、任务生命周期、进度/取消、结果 schema
   和 TXT/JSON/SRT/VTT 导出。
 - `server/server.py` — MCP/CLI 门面；保持 v0.1 的 JSON 与 `@@PROGRESS` 契约。
