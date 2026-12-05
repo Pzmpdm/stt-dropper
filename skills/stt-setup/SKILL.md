@@ -5,46 +5,60 @@ description: 安装、检查或修复 stt-dropper 的本地转写栈（模型、
 
 # 安装与修复 stt-dropper
 
-## 先看现状
+要求：macOS 14+、Apple Silicon、Xcode 命令行工具、ffmpeg；Python 3.11+ 或 uv。
+
+## 先看现状（只读）
 
 ```sh
 cd <repo>
 ./install.sh --check
 ```
 
-它会打印模型、venv、whisper 二进制、MCP 配置各自是否就绪。
+会打印系统、核心组件（server / venv / whisper-cli / whisper / qwen / ffmpeg）和可选组件
+（SenseVoice、技能、Codex MCP），核心缺失时返回非 0。
 
-## 一键安装
-
-```sh
-./install.sh              # 全部：模型 + venv + server + 技能 + Codex MCP + App
-./install.sh --skip-models   # 模型已存在时
-./install.sh --skip-app      # 只要后端/MCP
-```
-
-首次运行会下载约 2.2 GB 模型，装 Python 依赖，编译 App 并 ad-hoc 签名。
-
-## 安装后验证
+## 安装
 
 ```sh
-"$HOME/.local/share/stt/.venv/bin/python" "$HOME/.local/share/stt/server.py" \
-  --cli <任意音频> --engine sensevoice
+./install.sh                  # 核心：whisper + qwen + App，不改任何工具配置
+./install.sh --with-sensevoice
+./install.sh --with-skills    # 装到 ~/.agents/skills
+./install.sh --with-codex-skills
+./install.sh --with-claude-skills
+./install.sh --with-mcp       # 才写 ~/.codex/config.toml
+./install.sh --store /path    # 自定义模型目录
 ```
 
-有 JSON 输出即成功。Agent 侧应该能看到 `mcp__stt__transcribe`。
+模型按 `models.tsv` 固定 revision + SHA256。SenseVoice 是可选模型：它下载失败只警告，
+不会中断整个安装；核心引擎不受影响。
+
+## 验证
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" "$STT/server.py" --cli <音频> --engine whisper
+"$STT/.venv/bin/python" "$STT/server.py" --cli <音频> --engine qwen
+"$STT/.venv/bin/python" "$STT/server.py" --cli <音频> --engine sensevoice   # 仅当已安装
+```
+
+Agent 侧应能看到 `mcp__stt__transcribe`。
 
 ## 常见故障
 
 | 现象 | 处理 |
 |---|---|
-| `engine ... unavailable` | 该模型目录缺失，重跑 `./install.sh`（不要加 `--skip-models`） |
-| `ffmpeg 无法从该文件提取音频` | 视频没有音轨，或 ffmpeg 不在 `/opt/homebrew/bin` |
-| MCP 工具不存在 | 重启 Agent；DSH 在 Settings → MCP 里确认 `stt` 已启用 |
-| 转写进程被信号 9 终止 | 系统内存不足，关掉大内存应用后重试 |
-| App 打开就崩 | 重新 `./build.sh`；检查 `~/Applications/视频转文字.app` 是否完整 |
-| 模型想换位置 | 设 `STT_ROOT`，App、CLI、MCP 都读它 |
+| `macOS 14 or newer required` | 升级系统；项目只支持 macOS 14+ |
+| `Apple Silicon (arm64) only` | 不支持 Intel |
+| `Python 3.11+ required` | `brew install uv`（安装脚本会用它建 3.12 环境） |
+| `missing ffmpeg` | `brew install ffmpeg` |
+| `engine ... unavailable` | 该模型没装；核心重跑 `./install.sh`，SenseVoice 加 `--with-sensevoice` |
+| SenseVoice 下载失败 | 可选组件，核心照常；检查网络/代理后 `--with-sensevoice` 重试 |
+| MCP 工具不存在 | 只有 `--with-mcp` 才会写 Codex 配置；DSH 在 Settings → MCP 手动添加 |
+| 转写进程被信号 9 终止 | 内存不足，关闭大内存应用后重试 |
+| Finder 启动的 App 找不到模型 | 检查 `~/Library/Application Support/stt-dropper/config.json` 的 `sttRoot`，或设 `STT_ROOT` |
+| App 打不开 | 需要 macOS 14+；重新 `./build.sh` |
 
-## 目录约定
+## 目录
 
 ```
 $STT_ROOT/                   默认 ~/.local/share/stt
@@ -52,6 +66,7 @@ $STT_ROOT/                   默认 ~/.local/share/stt
   .venv/
   whisper/bin/whisper-cli
   whisper/ggml-large-v3-turbo-q5_0.bin
-  sensevoice/sherpa-onnx-sense-voice-...-int8-2024-07-17/
+  sensevoice/                （可选）
   qwen3-asr-0.6b-8bit/
+~/Library/Application Support/stt-dropper/config.json   App/CLI 共用的 sttRoot
 ```

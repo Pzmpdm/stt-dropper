@@ -6,28 +6,45 @@
 文字起こしが得られます。処理はすべて Mac 上で完結し、アップロードもアカウント登録も
 従量課金もありません。
 
-`macOS 13+` · `Apple Silicon` · `オフライン` · `MIT`
+`macOS 14+` · `Apple Silicon` · `オフライン` · `MIT` · `v0.1.0`
 
 ## これは何か
 
 「ファイルを落とすと文字になる」だけを目的にしたネイティブ SwiftUI ウィンドウです。
-その裏側にはローカルの文字起こしサービス（whisper.cpp、sherpa-onnx SenseVoice、
-MLX 上の Qwen3-ASR）があり、同じものが MCP サーバーと Agent スキルとしても公開されて
-います。アプリ、CLI、コーディング Agent が同じモデルとバックエンドを共有します。
+裏側にはローカルの文字起こしサービスがあり、同じものが stdio MCP サーバーと 2 つの
+Agent スキルとして公開されています。アプリ、CLI、コーディング Agent が同じ
+バックエンドを共有します。
+
+```
+SwiftUI アプリ ──Process──▶ server/server.py --cli <ファイル> --engine <エンジン>
+                              ├─ whisper.cpp            長いファイル、文ごとの時刻
+                              ├─ sherpa-onnx SenseVoice 任意、最速
+                              └─ mlx-audio Qwen3-ASR    用語・句読点が最良
+MCP クライアント ──stdio──▶ server/server.py
+```
 
 ## 特長
 
 - **ドラッグ＆ドロップ**：複数ファイルをまとめて投入でき、順番に処理します。
+- **3 つのエンジン**：whisper.cpp、SenseVoice（任意）、MLX 上の Qwen3-ASR。
 - **4 つのモード**：自動、高速、用語、長いファイル。
 - **タイムスタンプ**：whisper は文ごと、qwen は約 30 秒ごと、SenseVoice は全体で 1 つ。
-- **実際の進捗**：whisper は ffmpeg の変換進捗と whisper.cpp 自身の割合、他のエンジンは
-  フェーズ表示。経過時間も常に表示されます。
-- **キャンセル**：実行中の処理を止め、次のファイルに進みます。
-- **タイムスタンプ切り替え**：表示とコピー／保存するテキストの両方に効きます。
-- **MCP + スキル**：Agent から `transcribe` と `list_engines` を直接呼べます。
+- **実際の進捗**：whisper は ffmpeg の変換進捗と whisper.cpp 自身の割合、他はフェーズ
+  表示。経過時間も表示します。
+- **キャンセル**：実行中の処理を止め、次のファイルへ進みます。
+- **タイムスタンプ切り替え**：表示とコピー／保存テキストの両方に効きます。
+- **MCP + スキル**：Agent 向け、すべて任意インストール。
 - **設計からプライベート**：推論時にネットワーク通信は行いません。
 
 ## インストール
+
+### 必要なもの
+
+- macOS **14.0 以降**、**Apple Silicon（arm64）のみ**
+- Xcode コマンドラインツール（`swiftc`）
+- `ffmpeg` と `ffprobe`（`brew install ffmpeg`）
+- `uv`（推奨）または Python **3.11+**
+- コアモデルと venv 用に約 2.5 GB の空きディスク
 
 ### ワンコマンド
 
@@ -37,42 +54,41 @@ cd stt-dropper
 ./install.sh
 ```
 
-`install.sh` は次の 6 つを行います。
-
-1. 3 種類のモデル（約 2.2 GB）を `~/.local/share/stt` にダウンロード
-2. sherpa-onnx、mlx-audio、numpy を入れた Python 3.12 仮想環境を作成
-3. `server/server.py` をモデルディレクトリに配置
-4. 2 つの Agent スキルを `~/.agents/skills` にインストール
-5. `~/.codex/config.toml` があれば MCP サーバーを登録
-6. `~/Applications/视频转文字.app` をビルドして ad-hoc 署名
-
-初回のみモデルのダウンロードでネットワークが必要です。以降は完全にローカルです。
-
-| オプション | 意味 |
-|---|---|
-| `--store DIR` | モデル／venv の場所を変更（`STT_ROOT` と同じ） |
-| `--skip-models` | モデルは取得済みとしてスキップ |
-| `--skip-app` | バックエンドと Agent 関連のみ |
-| `--skip-skill` | スキルを入れない |
-| `--skip-mcp` | Codex の設定を変更しない |
-| `--check` | 確認のみで何も変更しない |
-
-クローンせずに直接インストールすることもできます（`git` が必要です）。
+クローンせずに（公開リポジトリ、`git` が必要）：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash
 ```
 
-### 手動インストール
+既定のインストールでは**コアモデル**（Whisper + Qwen3-ASR）を取得し、固定バージョンの
+Python 環境を作成し、バックエンドを導入し、アプリ設定を書き込み、
+`~/Applications/视频转文字.app` をビルドします。Codex、Claude、DSH の設定は
+**変更しません**。
+
+任意の機能は明示的に指定します：
 
 ```sh
-./build.sh
-open "$HOME/Applications/视频转文字.app"
+./install.sh --with-sensevoice      # 任意の SenseVoice モデルを追加
+./install.sh --with-skills          # スキルを ~/.agents/skills に導入
+./install.sh --with-codex-skills    # ~/.codex/skills にリンク
+./install.sh --with-claude-skills   # ~/.claude/skills にリンク
+./install.sh --with-mcp             # ~/.codex/config.toml に MCP を登録
 ```
 
-アプリは既定で `~/.local/share/stt` のモデルを使います。場所を変える場合は
-`STT_ROOT` を設定してください。ディレクトリ構成は
-[`server/README.md`](server/README.md) にあります。
+| オプション | 意味 |
+|---|---|
+| `--store DIR` | モデル／venv の場所を変更（`STT_ROOT` と同じ） |
+| `--with-sensevoice` | 任意の SenseVoice モデルを取得 |
+| `--with-skills` | スキルを `~/.agents/skills` に導入 |
+| `--with-codex-skills` | `~/.codex/skills` にリンク（`--with-skills` を含む） |
+| `--with-claude-skills` | `~/.claude/skills` にリンク（`--with-skills` を含む） |
+| `--with-mcp` | `~/.codex/config.toml` に `[mcp_servers.stt]` を追加 |
+| `--skip-models` | モデル取得と whisper.cpp のビルドを行わない |
+| `--skip-app` | バックエンドのみ |
+| `--check` | 確認のみで何も変更しない |
+
+モデルは revision を固定し、SHA-256 で検証します（`models.tsv`）。SenseVoice は任意で、
+取得に失敗しても警告して継続し、コア機能は動作します。
 
 ### 確認
 
@@ -80,59 +96,104 @@ open "$HOME/Applications/视频转文字.app"
 ./install.sh --check
 ```
 
+### 手動ビルド
+
+```sh
+./build.sh
+open "$HOME/Applications/视频转文字.app"
+```
+
+## プライバシー
+
+- 音声はマシンの外に出ません。アップロード、テレメトリ、アカウントはありません。
+- 推論はオフラインです。`server/server.py` は `HF_HUB_OFFLINE=1` と
+  `TRANSFORMERS_OFFLINE=1` を設定します。
+- ネットワークを使うのは**インストール時のみ**です。モデルは Hugging Face と GitHub、
+  Python パッケージは PyPI から取得します。
+- アプリはマイクを録音せず、マイク権限も要求しません。
+- MCP サーバーと CLI は渡されたファイルパスだけを読みます。一時 WAV はシステムの
+  一時ディレクトリに作り、処理後に削除します。
+- モデルの場所はローカルです：既定は `~/.local/share/stt`、`STT_ROOT` または
+  `~/Library/Application Support/stt-dropper/config.json` で変更できます。
+
 ## 使い方
 
-点線の枠にファイルをドロップするか、枠をクリックしてファイルを選択します。
+点線の枠にファイルをドロップするか、枠をクリックして選択します。
 
 | モード | エンジン | 向いている用途 |
 |---|---|---|
 | 自動 | 120 秒以下は qwen、それ以上は whisper | 既定 |
-| 高速 | SenseVoice | 短い音声、即時性重視 |
+| 高速 | SenseVoice（任意） | 短い音声、即時性重視 |
 | 用語 | Qwen3-ASR | プログラミング用語、中国語・英語混在 |
 | 長いファイル | whisper.cpp | 数分以上の録音 |
 
 自動化用に `--file <パス> --engine <エンジン> --out <txt>` も使えます。
 
-## MCP
+## MCP と Agent スキル
 
-stdio MCP で `transcribe` と `list_engines` の 2 つのツールを公開します。Codex、
-DeepSeek Harness、Claude Desktop、Cursor から接続できます。設定例は
-[`mcp/`](mcp/README.md) にあります。
+バックエンドは stdio MCP で `transcribe` と `list_engines` を公開します。`--with-mcp`
+（Codex）以外は手動設定です。Codex、DeepSeek Harness、Claude Desktop、Cursor の
+設定例は [`mcp/`](mcp/README.md) にあります。
 
-## Agent スキル
+スキルは [`skills/`](skills)：`transcribe-local`（いつ、どう文字起こしするか）と
+`stt-setup`（インストールと修復）。`--with-skills` を指定したときだけ導入されます。
 
-`skills/transcribe-local` は、いつ MCP を呼ぶか、どのエンジンを選ぶかを Agent に教えます。
-`skills/stt-setup` はインストールと修復を担当します。`install.sh` が両方を
-`~/.agents/skills` にコピーし、`~/.codex/skills` と `~/.claude/skills` があれば
-シンボリックリンクを作ります。
+## アーキテクチャ
 
-## 必要なもの
+- `app/main.swift` — SwiftUI の UI、ドラッグ＆ドロップ、進捗解析、タイムスタンプ。
+  サブプロセスでバックエンドを呼び、モデルはリンクしません。
+- `server/server.py` — MCP/CLI の窓口。モデルディレクトリを解決し、ffmpeg で音声を
+  変換し、3 つのエンジンのどれかを実行して `text` と `segments`（start/end/text）を返します。
+- `install.sh` — 事前チェック、固定バージョンの取得、venv、任意の連携、アプリのビルド。
+- `build.sh` — Swift アプリのビルド（`arm64-apple-macos14.0`）、アイコン、バンドル、
+  ad-hoc 署名。
 
-- macOS 13 以降、Apple Silicon
-- Xcode コマンドラインツール（`swiftc`）
-- `ffmpeg`（`brew install ffmpeg`）
-- モデルと venv 用に約 3 GB の空きディスク
-- 16 GB メモリ推奨。qwen 使用時のピークは約 2.8 GB
+## トラブルシューティング
 
-## 制約
+| 症状 | 対処 |
+|---|---|
+| `macOS 14 or newer required` | macOS をアップグレード；旧 OS は非対応 |
+| `Apple Silicon (arm64) only` | Intel Mac では動作しません |
+| `Python 3.11+ required` | `brew install uv`（インストーラーが 3.12 を使います） |
+| `missing ffmpeg` | `brew install ffmpeg` |
+| `engine ... unavailable` | そのモデルが未導入；`./install.sh` を再実行、または `--with-sensevoice` |
+| SenseVoice の取得に失敗 | 任意コンポーネントなのでコアは継続；`--with-sensevoice` で再試行 |
+| MCP ツールが見えない | Codex 設定を書くのは `--with-mcp` のみ；DSH は Settings → MCP で手動追加 |
+| シグナル 9 で終了 | メモリ不足；大きなアプリを閉じて再試行 |
+| Finder 起動のアプリがモデルを見つけない | `~/Library/Application Support/stt-dropper/config.json` の `sttRoot` を確認、または `STT_ROOT` を設定 |
+| アプリが開かない | macOS 14+ が必要；`./build.sh` で再ビルド |
+| whisper のビルドに失敗 | `cmake` を導入（`brew install cmake`） |
+
+## 既知の制約
 
 - 話者は 1 人想定で、話者分離はありません。
 - M1 Pro で whisper を使うと、1 時間の動画に約 6〜10 分かかります。
 - qwen と SenseVoice のタイムスタンプは粗めです（モデルが単語時刻を提供しません）。
-- アプリは macOS 専用です。サーバーは Python が動く環境ならどこでも動きます。
+- macOS 14+ と Apple Silicon のみ。アプリは arm64 専用です。
+- ストリーミング入力はありません。ファイルを最後まで読んでから処理します。
+- アプリは ad-hoc 署名で公証なし。ネットからダウンロードしたバイナリは Gatekeeper に
+  ブロックされます。v0.1.0 はローカルビルドが正式な手段です。
+- SenseVoice の重みは FunASR モデルライセンスであり、MIT ではありません。
 
 ## ライセンス
 
-MIT © 2026 Pzmpdm。[LICENSE](LICENSE) を参照してください。上流のモデルとツールは
-それぞれのライセンスに従います。出典は [`server/README.md`](server/README.md) にあります。
+このリポジトリのソースコードは MIT © 2026 Pzmpdm です（[LICENSE](LICENSE)）。
+モデルの重みと第三者のツールはそれぞれのライセンスに従い、MIT の対象では**ありません**。
+特に SenseVoice/FunASR、Apache-2.0 のコンポーネント、GPL の ffmpeg に注意してください。
+詳細は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
 
 ## 構成
 
 ```
-app/        SwiftUI アプリ、アイコン生成、Info.plist
-server/     stdio MCP サーバー + CLI（アプリと Agent で共用）
-skills/     transcribe-local、stt-setup
-mcp/        Codex / DSH / Claude Desktop の設定例
-install.sh  ワンコマンドインストーラー
-build.sh    アプリのビルドと ad-hoc 署名
+app/                  SwiftUI アプリ、アイコン生成、Info.plist
+server/               stdio MCP サーバー + CLI
+skills/               transcribe-local、stt-setup（任意）
+mcp/                  各クライアントの設定例
+models.tsv            固定モデル URL + sha256
+requirements.txt      直接の Python 依存
+requirements.lock     完全固定の環境
+install.sh            インストーラー
+build.sh              アプリのビルド + ad-hoc 署名
+AGENTS.md             コントリビューター／Agent 向けメモ
+THIRD_PARTY_NOTICES.md
 ```

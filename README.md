@@ -3,30 +3,46 @@
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 Drag a video or audio file onto a small macOS app and get a timestamped transcript.
-Everything runs on your Mac — no upload, no account, no per-minute fee.
+Everything runs on your Mac: no upload, no account, no per-minute fee.
 
-`macOS 13+` · `Apple Silicon` · `offline` · `MIT`
+`macOS 14+` · `Apple Silicon` · `offline` · `MIT` · `v0.1.0`
 
 ## What it is
 
-A native SwiftUI window with one job: drop a file, get text. Behind it sits a local
-transcription service (whisper.cpp, sherpa-onnx SenseVoice, Qwen3-ASR via MLX) that is
-also exposed as an MCP server and an agent skill, so the app, the CLI and coding agents
-share one backend and one set of models.
+A native SwiftUI window with one job: drop a file, get text. Behind it is a local
+transcription service that is also exposed as a stdio MCP server and two agent skills,
+so the app, the CLI and coding agents share one backend.
+
+```
+SwiftUI app ──Process──▶ server/server.py --cli <file> --engine <name>
+                              ├─ whisper.cpp            long files, phrase timestamps
+                              ├─ sherpa-onnx SenseVoice optional, fastest
+                              └─ mlx-audio Qwen3-ASR    best terms/punctuation
+MCP client ──stdio──▶ server/server.py
+```
 
 ## Features
 
 - **Drag & drop** one or many files; they queue and run in order.
+- **Three engines**: whisper.cpp, SenseVoice (optional), Qwen3-ASR via MLX.
 - **Four modes**: auto, fastest, terminology, long files.
-- **Timestamps** per phrase (whisper), per ~30 s block (qwen), or whole file (SenseVoice).
+- **Timestamps** per phrase (whisper), per ~30 s block (qwen), or the whole file (SenseVoice).
 - **Real progress** for whisper (ffmpeg conversion + whisper.cpp percentage), phase-based
   progress for the others, plus a live elapsed timer.
 - **Cancel** a running job; the queue continues with the next file.
-- **Timestamp switch** controls both the display and the copied/saved text.
-- **MCP + skill**: agents call `transcribe` and `list_engines` directly.
-- **Private by construction**: no network calls at inference time.
+- **Timestamp switch** controls the display and the copied/saved text.
+- **MCP + skills** for agents, both opt-in.
+- **Private by construction**: no network calls during inference.
 
 ## Install
+
+### Requirements
+
+- macOS **14.0 or newer**, **Apple Silicon (arm64) only**
+- Xcode command line tools (`swiftc`)
+- `ffmpeg` and `ffprobe` (`brew install ffmpeg`)
+- `uv` (recommended) or Python **3.11+**
+- about 2.5 GB free disk for the core models and the venv
 
 ### One command
 
@@ -36,47 +52,68 @@ cd stt-dropper
 ./install.sh
 ```
 
-`install.sh` does six things:
-
-1. downloads the three model sets (~2.2 GB) into `~/.local/share/stt`
-2. creates a Python 3.12 venv with sherpa-onnx, mlx-audio and numpy
-3. installs `server/server.py` into the store
-4. installs the two agent skills into `~/.agents/skills`
-5. registers the MCP server in `~/.codex/config.toml` when that file exists
-6. builds and ad-hoc signs `~/Applications/视频转文字.app`
-
-The first run needs network for the models; every later run is local.
-
-| Option | Meaning |
-|---|---|
-| `--store DIR` | use another model/venv root (also `STT_ROOT`) |
-| `--skip-models` | models are already downloaded |
-| `--skip-app` | backend and agents only |
-| `--skip-skill` | do not install skills |
-| `--skip-mcp` | do not touch the Codex config |
-| `--check` | report what is present, change nothing |
-
-Or install straight from GitHub without cloning (needs `git`):
+Or, without cloning (public repo, needs `git`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pzmpdm/stt-dropper/main/install.sh | bash
 ```
 
-### Manual
+The default install downloads the **core** models (Whisper + Qwen3-ASR), creates a
+pinned Python venv, installs the backend, writes the app config, and builds
+`~/Applications/视频转文字.app`. It does **not** touch Codex, Claude or DSH
+configuration.
+
+Optional pieces are explicit:
 
 ```sh
-./build.sh
-open "$HOME/Applications/视频转文字.app"
+./install.sh --with-sensevoice      # add the optional SenseVoice model
+./install.sh --with-skills          # copy skills into ~/.agents/skills
+./install.sh --with-codex-skills    # link skills into ~/.codex/skills
+./install.sh --with-claude-skills   # link skills into ~/.claude/skills
+./install.sh --with-mcp             # register the MCP server in ~/.codex/config.toml
 ```
 
-The app expects the model store at `~/.local/share/stt`; set `STT_ROOT` to relocate it.
-The store layout is documented in [`server/README.md`](server/README.md).
+| Option | Meaning |
+|---|---|
+| `--store DIR` | use another model/venv root (also `STT_ROOT`) |
+| `--with-sensevoice` | download the optional SenseVoice model |
+| `--with-skills` | install skills into `~/.agents/skills` |
+| `--with-codex-skills` | link skills into `~/.codex/skills` (implies `--with-skills`) |
+| `--with-claude-skills` | link skills into `~/.claude/skills` (implies `--with-skills`) |
+| `--with-mcp` | append `[mcp_servers.stt]` to `~/.codex/config.toml` |
+| `--skip-models` | do not download weights or build whisper.cpp |
+| `--skip-app` | backend only |
+| `--check` | report what is present, change nothing |
+
+Models are pinned by revision and verified with SHA-256 (`models.tsv`). SenseVoice is
+optional: if its download fails the installer warns and continues, and the core app
+keeps working.
 
 ### Verify
 
 ```sh
 ./install.sh --check
 ```
+
+### Manual build
+
+```sh
+./build.sh
+open "$HOME/Applications/视频转文字.app"
+```
+
+## Privacy
+
+- Audio never leaves the machine. There is no upload, no telemetry and no account.
+- Inference is offline; `server/server.py` sets `HF_HUB_OFFLINE=1` and
+  `TRANSFORMERS_OFFLINE=1`.
+- Only the **installation** uses the network: model weights come from Hugging Face and
+  GitHub, Python packages from PyPI.
+- The app does not record the microphone and requests no microphone permission.
+- The MCP server and CLI only read the file path you pass to them; temporary WAV files
+  are created under the system temp directory and removed afterwards.
+- The model store and its path are local: `~/.local/share/stt`, overridable with
+  `STT_ROOT` or `~/Library/Application Support/stt-dropper/config.json`.
 
 ## Use
 
@@ -85,52 +122,77 @@ Drop files on the dashed area, or click it to pick files.
 | Mode | Engine | Best for |
 |---|---|---|
 | 自动 auto | qwen ≤120 s, whisper longer | default |
-| 极速 fast | SenseVoice | short clips, instant |
+| 极速 fast | SenseVoice (optional) | short clips, instant |
 | 术语 terms | Qwen3-ASR | code terms, Chinese/English mixed |
 | 长文件 long | whisper.cpp | multi-minute recordings |
 
 For automation: `--file <path> --engine <engine> --out <txt>`.
 
-## MCP
+## MCP and agent skills
 
-The server exposes two tools, `transcribe` and `list_engines`, over stdio MCP. Codex,
-DeepSeek Harness, Claude Desktop and Cursor can all connect to it. Config snippets live in
-[`mcp/`](mcp/README.md).
+The backend exposes `transcribe` and `list_engines` over stdio MCP. Configuration is
+manual unless you pass `--with-mcp` (Codex). Snippets for Codex, DeepSeek Harness,
+Claude Desktop and Cursor are in [`mcp/`](mcp/README.md).
 
-## Agent skills
+The skills live in [`skills/`](skills): `transcribe-local` (when and how to transcribe)
+and `stt-setup` (install and repair). They are only installed with `--with-skills`.
 
-`skills/transcribe-local` teaches an agent when to call the MCP tool and which engine to
-pick; `skills/stt-setup` covers install and repair. `install.sh` copies both to
-`~/.agents/skills` and links them into `~/.codex/skills` and `~/.claude/skills` when those
-directories exist.
+## Architecture
 
-## Requirements
+- `app/main.swift` — SwiftUI UI, drag & drop, progress parsing, timestamps. It shells out
+  to the backend and never links a model.
+- `server/server.py` — MCP/CLI facade; resolves the model store, converts audio with
+  ffmpeg, runs one of three engines, returns `text` + `segments` (start/end/text).
+- `install.sh` — preflight, pinned downloads, venv, opt-in integrations, app build.
+- `build.sh` — compiles the Swift app (target `arm64-apple-macos14.0`), icon, bundle,
+  ad-hoc signature.
 
-- macOS 13 or newer, Apple Silicon
-- Xcode command line tools (`swiftc`)
-- `ffmpeg` (`brew install ffmpeg`)
-- ~3 GB free disk for models and the venv
-- 16 GB RAM recommended; the qwen path peaks around 2.8 GB
+## Troubleshooting
 
-## Limits
+| Symptom | Fix |
+|---|---|
+| `macOS 14 or newer required` | upgrade macOS; older systems are unsupported |
+| `Apple Silicon (arm64) only` | this app does not run on Intel Macs |
+| `Python 3.11+ required` | `brew install uv` (the installer then uses Python 3.12) |
+| `missing ffmpeg` | `brew install ffmpeg` |
+| `engine ... unavailable` | that model is not installed; rerun `./install.sh`, or add `--with-sensevoice` |
+| SenseVoice download fails | it is optional; the core install continues. Retry with `--with-sensevoice` |
+| MCP tools missing | only `--with-mcp` writes the Codex config; add DSH manually in Settings → MCP |
+| process killed by signal 9 | out of memory; close large apps and retry |
+| Finder-launched app cannot find models | check `sttRoot` in `~/Library/Application Support/stt-dropper/config.json`, or set `STT_ROOT` |
+| app does not open | requires macOS 14+; rebuild with `./build.sh` |
+| whisper build fails | install `cmake` (`brew install cmake`) |
+
+## Known limitations
 
 - Single speaker; no diarization.
 - A 1-hour video takes roughly 6–10 minutes on an M1 Pro with whisper.
 - Timestamps for qwen and SenseVoice are coarse; those models expose no word timings.
-- The app is macOS-only; the server runs anywhere Python runs.
+- macOS 14+ and Apple Silicon only; the app is arm64-only.
+- No streaming dictation; files are transcribed after they are fully read.
+- The app is ad-hoc signed, not notarized; a downloaded binary would be blocked by
+  Gatekeeper. Building locally is the supported path for v0.1.0.
+- SenseVoice weights use the FunASR model license, not MIT.
 
 ## License
 
-MIT © 2026 Pzmpdm. See [LICENSE](LICENSE). The upstream models and tools keep their own
-licenses; sources are listed in [`server/README.md`](server/README.md).
+The source code in this repository is MIT © 2026 Pzmpdm; see [LICENSE](LICENSE).
+Model weights and third-party tools keep their own licenses and are **not** covered by
+MIT — in particular SenseVoice/FunASR, Apache-2.0 components and the GPL ffmpeg binary.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Layout
 
 ```
-app/        SwiftUI app, icon generator, Info.plist
-server/     stdio MCP server + CLI (shared by the app and agents)
-skills/     transcribe-local, stt-setup
-mcp/        Codex / DSH / Claude Desktop config snippets
-install.sh  one-shot installer
-build.sh    build and ad-hoc sign the .app
+app/                  SwiftUI app, icon generator, Info.plist
+server/               stdio MCP server + CLI
+skills/               transcribe-local, stt-setup (opt-in)
+mcp/                  client config snippets
+models.tsv            pinned model URLs + sha256
+requirements.txt      direct Python dependencies
+requirements.lock     full pinned environment
+install.sh            installer
+build.sh              app build + ad-hoc sign
+AGENTS.md             contributor/agent notes
+THIRD_PARTY_NOTICES.md
 ```

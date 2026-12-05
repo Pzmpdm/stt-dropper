@@ -13,7 +13,24 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 HOME = Path.home()
-STT_ROOT = Path(os.environ.get("STT_MODELS_DIR", HOME / ".local/share/stt"))
+CONFIG_PATH = HOME / "Library/Application Support/stt-dropper/config.json"
+
+
+def resolve_root() -> Path:
+    env = os.environ.get("STT_MODELS_DIR")
+    if env:
+        return Path(env).expanduser()
+    try:
+        cfg = json.loads(CONFIG_PATH.read_text())
+        root = cfg.get("sttRoot")
+        if root:
+            return Path(root).expanduser()
+    except (OSError, ValueError):
+        pass
+    return HOME / ".local/share/stt"
+
+
+STT_ROOT = resolve_root()
 WHISPER_CLI = Path(os.environ.get("STT_WHISPER_CLI", STT_ROOT / "whisper/bin/whisper-cli"))
 WHISPER_MODEL = Path(os.environ.get("STT_WHISPER_MODEL", STT_ROOT / "whisper/ggml-large-v3-turbo-q5_0.bin"))
 SV_DIR = Path(os.environ.get("STT_SENSEVOICE_DIR", STT_ROOT / "sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"))
@@ -167,6 +184,9 @@ def run_transcribe(args, progress=None):
     path = Path(os.path.expanduser(raw))
     if not path.is_file():
         raise ValueError(f"file not found: {path}")
+    for exe in (FFMPEG, FFPROBE):
+        if not Path(exe).is_file():
+            raise ValueError("ffmpeg/ffprobe not found; install with: brew install ffmpeg")
     engine = args.get("engine") or "auto"
     language = args.get("language") or "auto"
     avail = available()

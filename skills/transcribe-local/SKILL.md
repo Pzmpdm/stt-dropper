@@ -14,7 +14,9 @@ mcp__stt__transcribe  audio_path=<绝对路径>  engine=auto  language=auto
 mcp__stt__list_engines
 ```
 
-返回 JSON：`text`、`segments[{start,end,text}]`、`engine`、`model`、`audio_seconds`、`infer_seconds`、`rtf`。
+返回 JSON：`text`、`segments[{start,end,text}]`、`engine`、`model`、`audio_seconds`、
+`infer_seconds`、`rtf`。先看 `list_engines` 确认引擎是否可用——SenseVoice 是可选模型，
+没装时不要选它。
 
 CLI 兜底（`$STT_ROOT` 默认 `~/.local/share/stt`）：
 
@@ -29,11 +31,11 @@ CLI 兜底（`$STT_ROOT` 默认 `~/.local/share/stt`）：
 | 场景 | 引擎 | 依据 |
 |---|---|---|
 | 中文技术内容、术语、中英混输、要标点 | `qwen` | 9 个术语认对 7 个；5 秒 0.3 秒、83 秒 3.1 秒（热） |
-| 短句、要最快 | `sensevoice` | 5 秒 0.1 秒；但 `GitHub`→`it`、`PID`→`pi`，英文会被压成小写 |
+| 短句、要最快 | `sensevoice`（可选） | 5 秒 0.1 秒；但 `GitHub`→`it`、`PID`→`pi`，英文会被压成小写 |
 | 长文件（几分钟到一小时） | `whisper` | 83 秒 7.4 秒；一小时约 6–10 分钟；这版量化模型在真实语音上不给标点 |
 | 纯静音 / 没说话 | `qwen` | 另外两个会幻觉出 `Thank you.` 或 `我.` |
 
-`auto`：≤120 秒用 qwen，更长用 whisper。用户明确要快时再换 `sensevoice`。
+`auto`：≤120 秒用 qwen，更长用 whisper。用户明确要快且 SenseVoice 可用时再换 `sensevoice`。
 
 ## 时间戳
 
@@ -41,7 +43,7 @@ CLI 兜底（`$STT_ROOT` 默认 `~/.local/share/stt`）：
 - qwen：约 30 秒一块（模型内部按静音切）
 - sensevoice：整段一块
 
-需要字幕时，优先 whisper，然后用 `segments[].start/end` 生成 SRT/VTT。
+需要字幕时优先 whisper，然后用 `segments[].start/end` 生成 SRT/VTT。
 
 ## 隐私与边界
 

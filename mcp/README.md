@@ -3,6 +3,10 @@
 `server/server.py` is a stdio MCP server (JSON-RPC 2.0) over the same local models the app uses.
 No network, no cloud calls.
 
+`install.sh` never edits another tool's configuration by default. Adding the Codex
+block below is opt-in (`--with-mcp`); DeepSeek Harness is configured through its
+Settings UI. The snippets in this directory are the manual route.
+
 ## Tools
 
 | Tool | Arguments | Returns |

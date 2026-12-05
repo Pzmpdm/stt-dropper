@@ -7,3 +7,14 @@ build/
 *.wav
 *.m4a
 *.aiff
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+*.dmg
+*.zip
+DerivedData/
+*.xcarchive
+*.xcuserstate
+.idea/
+.vscode/

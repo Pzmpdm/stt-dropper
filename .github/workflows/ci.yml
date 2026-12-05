@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax checks
+        run: |
+          bash -n install.sh
+          bash -n build.sh
+          python3 -m py_compile server/server.py
+
+      - name: Build app
+        run: |
+          APP_OUT="$RUNNER_TEMP/视频转文字.app" ./build.sh
+
+      - name: Verify deployment target
+        run: |
+          vtool -show-build "$RUNNER_TEMP/视频转文字.app/Contents/MacOS/STTDropper" | grep -q 'minos 14.0'
+
+      - name: Installer help and manifest
+        run: |
+          ./install.sh --help
+          test -s models.tsv
+          test -s requirements.lock
+
+      - name: Required files
+        run: |
+          test -f LICENSE
+          test -f THIRD_PARTY_NOTICES.md
+          test -f README.md
+          test -f README.zh-CN.md
+          test -f README.ja.md
+          grep -q 'MIT License' LICENSE

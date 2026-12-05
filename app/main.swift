@@ -195,11 +195,23 @@ final class Model: ObservableObject {
             .write(to: URL(fileURLWithPath: path), atomically: true, encoding: .utf8)
     }
 
+    nonisolated static func sttRoot() -> String {
+        if let env = ProcessInfo.processInfo.environment["STT_ROOT"], !env.isEmpty {
+            return env
+        }
+        let cfg = NSHomeDirectory() + "/Library/Application Support/stt-dropper/config.json"
+        if let data = FileManager.default.contents(atPath: cfg),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let root = obj["sttRoot"] as? String, !root.isEmpty {
+            return root
+        }
+        return NSHomeDirectory() + "/.local/share/stt"
+    }
+
     nonisolated static func transcribe(url: URL, engine: String,
                                        onStart: @escaping (Process) -> Void,
                                        onProgress: @escaping (Double, String, String?) -> Void) -> Result<Transcription, Error> {
-        let root = ProcessInfo.processInfo.environment["STT_ROOT"]
-            ?? (NSHomeDirectory() + "/.local/share/stt")
+        let root = Self.sttRoot()
         let py = root + "/.venv/bin/python"
         let script = root + "/server.py"
         let tmp = FileManager.default.temporaryDirectory
