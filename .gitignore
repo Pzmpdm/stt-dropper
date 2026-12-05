@@ -1,0 +1,9 @@
+build/
+*.iconset/
+*.icns
+*.app/
+.DS_Store
+*.mp4
+*.wav
+*.m4a
+*.aiff
