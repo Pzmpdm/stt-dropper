@@ -243,3 +243,7 @@ build.sh              app build + ad-hoc sign
 AGENTS.md             contributor/agent notes
 THIRD_PARTY_NOTICES.md
 ```
+
+## Keep Qwen warm for a local batch
+
+Drop several files together: with a matching backend, adjacent Qwen/Auto jobs share one worker and reuse any loaded Qwen model. The worker exits when the queue drains, on failure, or when cancelled. Older backends use the original per-file path. To compare local models and collect timings, use the optional batch CLI. See [batch usage and timing definitions](server/README.md#qwen-batch).

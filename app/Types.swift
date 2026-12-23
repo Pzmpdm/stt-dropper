@@ -80,12 +80,14 @@ struct EngineInfoPayload: Decodable {
 }
 
 struct EngineCatalogPayload: Decodable {
+    let queueWorker: Bool?
     let schemaVersion: String
     let modelsDir: String
     let engines: [String: EngineInfoPayload]
 }
 
 struct EngineCatalog {
+    let queueWorker: Bool
     let modelsDir: String
     let engines: [EngineInfo]
 }

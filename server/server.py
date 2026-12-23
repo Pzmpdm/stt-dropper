@@ -5,10 +5,12 @@ The engine adapters, task lifecycle and exporters live in `transcription.py`.
 This file only owns the stdio protocol and the v0.1-compatible CLI surface.
 """
 import argparse
+import contextlib
 import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -135,7 +137,9 @@ def main():
 
 
 def engines_cli() -> int:
-    sys.stdout.write(json.dumps(T.catalog(), ensure_ascii=False) + "\n")
+    catalog = T.catalog()
+    catalog["queue_worker"] = True
+    sys.stdout.write(json.dumps(catalog, ensure_ascii=False) + "\n")
     return 0
 
 
@@ -201,6 +205,137 @@ def _legacy_progress_emitter(task):
                 emit(0.35, event.label or "识别中")
 
     return sink
+
+
+def queue_worker() -> int:
+    """GUI-only serial JSONL transport. One runner is retained until EOF or failure."""
+    os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    # Keep stdout exclusively for protocol events, including when native libraries
+    # write to fd 1 instead of Python's sys.stdout. This is a dedicated CLI process.
+    sys.stdout.flush()
+    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1) as protocol:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        return _queue_worker_loop(sys.stdin, protocol)
+
+
+def _queue_worker_loop(requests, protocol) -> int:
+    active = None
+
+    def emit(row):
+        protocol.write(json.dumps(row, ensure_ascii=False) + "\n")
+        protocol.flush()
+
+    def on_sigint(_signum, _frame):
+        if active is None:
+            raise KeyboardInterrupt
+        active.cancel()
+
+    previous = signal.signal(signal.SIGINT, on_sigint)
+    try:
+        runner = T.TranscriptionRunner(T.build_engines())
+        for line in requests:
+            if not line.strip():
+                continue
+            task_id = None
+            try:
+                document = json.loads(line)
+                if not isinstance(document, dict):
+                    raise ValueError("request must be an object")
+                task_id = document.get("task_id")
+                path = document.get("audio_path")
+                engine = document.get("engine")
+                if not isinstance(task_id, str) or not task_id:
+                    task_id = None
+                    raise ValueError("task_id must be a nonempty string")
+                if not isinstance(path, str) or not path:
+                    raise ValueError("audio_path must be a nonempty string")
+                if engine not in ("auto", "qwen"):
+                    raise ValueError("engine must be auto or qwen")
+            except ValueError as error:
+                emit({"type": "error", "task_id": task_id,
+                      "code": "invalid_request", "message": str(error)})
+                return 1
+
+            request = T.TranscriptionRequest(path, engine=engine)
+            active = T.TranscriptionTask(request)
+            active.id = task_id
+
+            def on_event(event):
+                emit(event.to_dict())
+
+            try:
+                result = runner.run(request, task=active, event_sink=on_event)
+            except T.TranscriptionError as error:
+                emit({"type": "error", "task_id": task_id,
+                      "code": error.code, "message": error.message})
+                return 130 if error.code == "cancelled" else 1
+            except Exception as error:
+                # Includes cleanup failures not converted by the runner.
+                emit({"type": "error", "task_id": task_id,
+                      "code": "worker_failed", "message": str(error)})
+                return 1
+            finally:
+                active = None
+
+            # The runner has returned and removed its task's temporary directory.
+            # The GUI may send the next request as soon as it receives this result.
+            emit({"type": "result", "task_id": task_id, "result": result.to_dict()})
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def qwen_batch(argv) -> int:
+    """Offline serial worker for a finite batch. One Qwen model per process."""
+    parser = argparse.ArgumentParser(prog="server.py --qwen-batch")
+    parser.add_argument("--model-dir", type=Path, required=True,
+                        help="installed local MLX Qwen3-ASR directory (no downloads)")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="passes through all files, in the same process")
+    parser.add_argument("files", nargs="+")
+    args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    directory = args.model_dir.expanduser().resolve()
+    engine = T.QwenEngine(directory)
+    if not engine.available():
+        parser.error(f"no supported Qwen weights (model.safetensors) in {directory}")
+    # A directory name is a user-supplied identifier, not a verified model size.
+    engine.model_label = f"Qwen3-ASR (local MLX: {directory.name})"
+    runner = T.TranscriptionRunner({"qwen": engine})
+    failed = False
+    for iteration in range(1, args.repeat + 1):
+        for path in args.files:
+            row = {"iteration": iteration, "file": path, "model_dir": str(directory)}
+            stages = {}
+
+            def on_event(event):
+                if event.type == "state":
+                    stages[event.state] = time.perf_counter()
+
+            start = time.perf_counter()
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    result = runner.run(T.TranscriptionRequest(path, engine="qwen"),
+                                        event_sink=on_event)
+                elapsed = time.perf_counter() - start
+                load = stages["transcribing"] - stages["loading"]
+                infer = stages["completed"] - stages["transcribing"]
+                row.update(type="result", result=result.to_dict(), timings={
+                    "load_seconds": load, "transcribe_seconds": infer,
+                    "task_seconds": elapsed,
+                    "transcribe_rtf": infer / result.audio_seconds if result.audio_seconds else None,
+                })
+            except (T.Cancelled, KeyboardInterrupt):
+                print(json.dumps(dict(row, type="error", code="cancelled")), flush=True)
+                return 130
+            except T.TranscriptionError as error:
+                row.update(type="error", code=error.code, message=error.message)
+                failed = True
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+    return int(failed)
 
 
 def cli():
@@ -280,6 +415,11 @@ def cli():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--queue-worker"]:
+        raise SystemExit(queue_worker())
+    if sys.argv[1:2] == ["--qwen-batch"]:
+        os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        raise SystemExit(qwen_batch(sys.argv[2:]))
     if sys.argv[1:2] == ["--cli"]:
         raise SystemExit(cli())
     if sys.argv[1:2] == ["--engines"]:

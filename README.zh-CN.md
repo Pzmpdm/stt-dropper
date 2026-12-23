@@ -234,3 +234,7 @@ build.sh              App 构建 + ad-hoc 签名
 AGENTS.md             贡献者/Agent 说明
 THIRD_PARTY_NOTICES.md
 ```
+
+## 批量转写：让 Qwen 只加载一次
+
+一次拖入多份音视频：新版后端会让相邻的 Qwen／自动模式任务共用进程，已载入的 Qwen 模型无需重载。队列清空、取消或失败时释放进程；旧版后端仍按文件启动。对比本地模型、记录分阶段耗时请用批处理 CLI。见[用法与计时口径](server/README.md#qwen-batch)。

@@ -65,6 +65,12 @@ final class HistoryStore: @unchecked Sendable {
     }
 
     static func defaultRoot() -> URL {
+        // Use a dedicated absolute path when running isolated app fixtures.
+        // Production launches continue to use Application Support by default.
+        if let path = ProcessInfo.processInfo.environment["STT_HISTORY_ROOT"],
+           path.hasPrefix("/") {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
