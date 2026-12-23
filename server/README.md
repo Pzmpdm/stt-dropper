@@ -103,3 +103,37 @@ Unit tests use fake engines/loaders and do not need models or ffmpeg.
 This directory is MIT. Models and tools keep their own terms: Whisper (MIT),
 Qwen3-ASR (Apache-2.0), SenseVoice (FunASR model license, not MIT), ffmpeg (GPL,
 external). See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+
+## Qwen batch
+
+From this checkout, use the installed STT Python environment and **local** MLX weights.
+The mode always selects Qwen (never `auto`), stays offline and processes one file at
+a time. Example with the default installation:
+
+```sh
+STT="$HOME/.local/share/stt"
+"$STT/.venv/bin/python" server/server.py --qwen-batch \
+  --model-dir "$STT/qwen3-asr-0.6b-8bit" --repeat 2 clip-a.wav clip-b.wav > qwen-06.jsonl
+```
+
+For a 1.7B comparison, start a **new process** with an already-installed compatible
+1.7B MLX directory and a different output filename. Use the same files in the same
+order and record both model revisions/quantizations. This entry point expects
+`model.safetensors` (like the existing adapter); it does not install or verify a
+1.7B model. The reported model name identifies the directory, not the model revision.
+
+Each successful stdout line includes the transcript and monotonic wall-clock seconds:
+`load_seconds` is the loading phase (including model imports on first use);
+`transcribe_seconds` is the transcription phase including MLX synchronization;
+`task_seconds` covers the entire runner call including probing, audio conversion
+and temporary-file cleanup, **excluding** Python startup and JSON output.
+`transcribe_rtf` divides transcription-phase seconds by audio duration. The existing
+result's legacy `infer_seconds` and `rtf` cover more than inference; don't use them as
+inference-only measurements. The first successful load is process-cold, not
+necessarily OS-cache-cold. Later files reuse the model; close the process to release it.
+To include process startup and output costs, time the whole shell command separately.
+
+Failures produce an error line and do not skip later files (final exit 1); a user
+interrupt stops the batch (130). Results include local filenames and transcripts:
+review before sharing. This is not a GUI worker: the GUI retains its existing
+per-item process, cancellation and history behavior.

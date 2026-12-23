@@ -234,3 +234,7 @@ build.sh              App 构建 + ad-hoc 签名
 AGENTS.md             贡献者/Agent 说明
 THIRD_PARTY_NOTICES.md
 ```
+
+## 批量转写：让 Qwen 只加载一次
+
+新增离线命令行模式，在一批文件之间复用同一个 Qwen 模型。拖放界面、单文件 CLI 和 MCP 不变。见[用法与计时口径](server/README.md#qwen-batch)。

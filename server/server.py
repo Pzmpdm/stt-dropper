@@ -5,10 +5,12 @@ The engine adapters, task lifecycle and exporters live in `transcription.py`.
 This file only owns the stdio protocol and the v0.1-compatible CLI surface.
 """
 import argparse
+import contextlib
 import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -203,6 +205,57 @@ def _legacy_progress_emitter(task):
     return sink
 
 
+def qwen_batch(argv) -> int:
+    """Offline serial worker for a finite batch. One Qwen model per process."""
+    parser = argparse.ArgumentParser(prog="server.py --qwen-batch")
+    parser.add_argument("--model-dir", type=Path, required=True,
+                        help="installed local MLX Qwen3-ASR directory (no downloads)")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="passes through all files, in the same process")
+    parser.add_argument("files", nargs="+")
+    args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    directory = args.model_dir.expanduser().resolve()
+    engine = T.QwenEngine(directory)
+    if not engine.available():
+        parser.error(f"no supported Qwen weights (model.safetensors) in {directory}")
+    # A directory name is a user-supplied identifier, not a verified model size.
+    engine.model_label = f"Qwen3-ASR (local MLX: {directory.name})"
+    runner = T.TranscriptionRunner({"qwen": engine})
+    failed = False
+    for iteration in range(1, args.repeat + 1):
+        for path in args.files:
+            row = {"iteration": iteration, "file": path, "model_dir": str(directory)}
+            stages = {}
+
+            def on_event(event):
+                if event.type == "state":
+                    stages[event.state] = time.perf_counter()
+
+            start = time.perf_counter()
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    result = runner.run(T.TranscriptionRequest(path, engine="qwen"),
+                                        event_sink=on_event)
+                elapsed = time.perf_counter() - start
+                load = stages["transcribing"] - stages["loading"]
+                infer = stages["completed"] - stages["transcribing"]
+                row.update(type="result", result=result.to_dict(), timings={
+                    "load_seconds": load, "transcribe_seconds": infer,
+                    "task_seconds": elapsed,
+                    "transcribe_rtf": infer / result.audio_seconds if result.audio_seconds else None,
+                })
+            except (T.Cancelled, KeyboardInterrupt):
+                print(json.dumps(dict(row, type="error", code="cancelled")), flush=True)
+                return 130
+            except T.TranscriptionError as error:
+                row.update(type="error", code=error.code, message=error.message)
+                failed = True
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+    return int(failed)
+
+
 def cli():
     parser = argparse.ArgumentParser(prog="server.py --cli")
     parser.add_argument("audio_path")
@@ -280,6 +333,9 @@ def cli():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--qwen-batch"]:
+        os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        raise SystemExit(qwen_batch(sys.argv[2:]))
     if sys.argv[1:2] == ["--cli"]:
         raise SystemExit(cli())
     if sys.argv[1:2] == ["--engines"]:
