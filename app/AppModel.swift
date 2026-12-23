@@ -30,6 +30,10 @@ final class AppModel: ObservableObject {
 
     let root: String
     private var run: TranscriptionRun?
+    private var idleWorker: TranscriptionRun?
+    private var workerSupported = false
+    private var catalogPending = false
+    private var rejectedWorkerItem = false
     private var activeItemID: UUID?
     private var token: UUID?
     private var backendTaskID: String?
@@ -102,7 +106,7 @@ final class AppModel: ObservableObject {
     }
 
     var canStart: Bool {
-        guard !isRunning, let next = QueueLogic.nextWaiting(items) else { return false }
+        guard !catalogPending, !isRunning, let next = QueueLogic.nextWaiting(items) else { return false }
         return engineReady(for: next.engine)
     }
 
@@ -126,11 +130,14 @@ final class AppModel: ObservableObject {
     func refreshEngines() {
         let root = self.root
         engineError = nil
+        catalogPending = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let catalog = try EngineCatalogLoader.load(root: root)
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    self.catalogPending = false
+                    self.workerSupported = catalog.queueWorker
                     self.engines = catalog.engines
                     self.modelsDir = catalog.modelsDir
                     self.engineError = nil
@@ -142,7 +149,10 @@ final class AppModel: ObservableObject {
             } catch {
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    self.catalogPending = false
+                    self.workerSupported = false
                     self.engineError = error.localizedDescription
+                    self.pump()
                 }
             }
         }
@@ -216,12 +226,16 @@ final class AppModel: ObservableObject {
     }
 
     func pump() {
-        guard run == nil else { return }
+        guard run == nil, !catalogPending else { return }
         guard let next = QueueLogic.nextWaiting(items) else {
+            releaseIdleWorker()
             quitIfDone()
             return
         }
-        guard engineReady(for: next.engine) else { return }
+        guard engineReady(for: next.engine) else {
+            releaseIdleWorker()
+            return
+        }
         start(itemID: next.id)
     }
 
@@ -238,37 +252,83 @@ final class AppModel: ObservableObject {
         items[index].errorMessage = nil
         items[index].isCancelling = false
 
-        let run = TranscriptionRun(
-            executable: BackendRoot.python(root),
-            arguments: [BackendRoot.script(root), "--cli", url.path,
-                        "--engine", engineName, "--jsonl"])
+        let warm = workerSupported && (engineName == "qwen" || engineName == "auto")
+        let reuse = warm && idleWorker?.isRunning == true
+        let run: TranscriptionRun
+        if reuse, let idleWorker {
+            run = idleWorker
+            self.idleWorker = nil
+        } else {
+            releaseIdleWorker()
+            let script = BackendRoot.script(root)
+            run = TranscriptionRun(
+                executable: BackendRoot.python(root),
+                arguments: warm ? [script, "--queue-worker"]
+                                : [script, "--cli", url.path, "--engine", engineName, "--jsonl"],
+                interactive: warm)
+        }
         let currentToken = UUID()
         self.token = currentToken
         self.activeItemID = itemID
-        self.backendTaskID = nil
+        self.backendTaskID = warm ? currentToken.uuidString : nil
+        self.rejectedWorkerItem = false
         self.cancelRequested = false
         self.run = run
         self.isRunning = true
 
-        run.onEvent = { [weak self] event in
-            DispatchQueue.main.async {
-                self?.handle(event, token: currentToken, itemID: itemID)
+        if !reuse {
+            // Install once per process; consult the active item only on the main
+            // queue. Reassigning callbacks between files races the pipe reader.
+            run.onEvent = { [weak self, weak run] event in
+                DispatchQueue.main.async {
+                    guard let self, let run, self.run === run,
+                          let token = self.token, let item = self.activeItemID else { return }
+                    if run.isWorker {
+                        guard !self.rejectedWorkerItem, event.taskId == token.uuidString else { return }
+                    }
+                    self.handle(event, token: token, itemID: item)
+                    if run.isWorker && event.type == "result" && !self.cancelRequested
+                        && !self.rejectedWorkerItem {
+                        guard self.items.first(where: { $0.id == item })?.result != nil else {
+                            self.failIncompatible(itemID: item, message: "后端返回了无效的转写结果")
+                            return
+                        }
+                        // A worker result is the last message for this request,
+                        // emitted after the runner has finished cleanup.
+                        self.idleWorker = run
+                        self.processExited(0, "", token: token, itemID: item)
+                    }
+                }
+            }
+            run.onExit = { [weak self, weak run] status, tail in
+                DispatchQueue.main.async {
+                    guard let self, let run, self.run === run,
+                          let token = self.token, let item = self.activeItemID else { return }
+                    self.processExited(status, tail, token: token, itemID: item)
+                }
+            }
+            run.onProtocolError = { [weak self, weak run] _ in
+                DispatchQueue.main.async {
+                    guard let self, let run, run.isWorker, self.run === run,
+                          let item = self.activeItemID else { return }
+                    self.failIncompatible(itemID: item, message: "无法解析后端工作进程的消息")
+                }
             }
         }
-        run.onExit = { [weak self] status, tail in
-            DispatchQueue.main.async {
-                self?.processExited(status, tail, token: currentToken, itemID: itemID)
-            }
-        }
-        run.onProtocolError = { _ in }
 
         activityToken = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled],
             reason: "Local transcription is running")
 
         do {
-            try run.start()
+            if !reuse { try run.start() }
+            if warm { try run.send(task: currentToken, url: url, engine: engineName) }
         } catch {
+            run.finishInput()
+            if run.isRunning {
+                failIncompatible(itemID: itemID, message: error.localizedDescription)
+                return // finalize only after this process actually exits
+            }
             items[index].state = .failed
             items[index].phase = "失败"
             items[index].errorMessage = error.localizedDescription
@@ -315,6 +375,10 @@ final class AppModel: ObservableObject {
                     item.state = .cancelled
                     item.phase = "已取消"
                     item.result = nil
+                } else if run?.isWorker == true {
+                    // Worker cleanup and the final result are still pending.
+                    item.state = .transcribing
+                    item.phase = "收尾中"
                 } else {
                     item.state = .completed
                     item.phase = "完成"
@@ -391,6 +455,7 @@ final class AppModel: ObservableObject {
     }
 
     private func failIncompatible(itemID: UUID, message: String) {
+        if run?.isWorker == true { rejectedWorkerItem = true }
         if let index = items.firstIndex(where: { $0.id == itemID }) {
             items[index].state = .failed
             items[index].phase = "失败"
@@ -457,7 +522,7 @@ final class AppModel: ObservableObject {
                     item.errorMessage = tail.isEmpty ? "后端退出码 \(status)" : tail
                 }
             }
-            if cancelRequested || item.state == .cancelled {
+            if cancelRequested || rejectedWorkerItem || item.state == .cancelled {
                 if let workdir = item.workdir {
                     Self.removeWorkdir(workdir)
                 }
@@ -493,6 +558,7 @@ final class AppModel: ObservableObject {
         cancelRequested = true
         items[index].isCancelling = true
         items[index].phase = "取消中"
+        run.finishInput() // EOF also retires a worker between requests.
         run.cancel()
 
         let currentToken = token
@@ -517,7 +583,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func releaseIdleWorker() {
+        idleWorker?.finishInput()
+        idleWorker = nil
+    }
+
     private func forceShutdown() {
+        releaseIdleWorker()
+        run?.finishInput()
         run?.forceKill()
         for item in items {
             if let workdir = item.workdir {

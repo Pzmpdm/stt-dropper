@@ -38,6 +38,9 @@ jobs:
         run: |
           APP_OUT="$RUNNER_TEMP/视频转文字.app" ./build.sh
 
+      - name: GUI warm queue end-to-end (no models)
+        run: python3 tests/gui_warm_queue.py "$RUNNER_TEMP/视频转文字.app/Contents/MacOS/STTDropper"
+
       - name: Verify deployment target
         run: |
           vtool -show-build "$RUNNER_TEMP/视频转文字.app/Contents/MacOS/STTDropper" | grep -q 'minos 14.0'

@@ -135,5 +135,26 @@ To include process startup and output costs, time the whole shell command separa
 
 Failures produce an error line and do not skip later files (final exit 1); a user
 interrupt stops the batch (130). Results include local filenames and transcripts:
-review before sharing. This is not a GUI worker: the GUI retains its existing
-per-item process, cancellation and history behavior.
+review before sharing. The GUI uses a separate request-at-a-time protocol, described below.
+
+## GUI queue worker
+
+Updated app and backend together enable reuse automatically. The GUI checks
+`--engines` for `queue_worker: true`; without it, the single-file CLI remains
+the fallback. Adjacent Qwen/Auto items in the same queue share one runner.
+Auto still chooses the engine *per file*, and explicit Whisper/SenseVoice jobs
+keep their single-file processes. The worker exits on queue drain or engine
+switch, so adding a new file later to an empty queue starts cold.
+
+`--queue-worker` accepts one JSON object per stdin line with `task_id`,
+`audio_path` and `engine` (qwen or auto). Events include that exact task ID;
+a final result is emitted after temporary-file cleanup. Only then can the GUI
+complete that item, save its history and send the next request. EOF retires an
+idle worker. Any failed/cancelled request retires the process instead of
+reusing possibly inconsistent state. The GUI retains SIGINT followed by a
+task-tree kill if cancellation stalls. No network listener or model downloads.
+
+Portable tests: `python3 -m unittest discover -s tests -v` and
+`python3 tests/gui_warm_queue.py --fixture-only`. On macOS the latter script
+also accepts the built STTDropper executable as its sole argument to exercise
+the GUI queue and history with synthetic audio and a fake local model.

@@ -246,4 +246,4 @@ THIRD_PARTY_NOTICES.md
 
 ## Keep Qwen warm for a local batch
 
-An opt-in CLI mode reuses one Qwen model for the entire list. It does not change drag-and-drop, the single-file CLI or MCP. See [batch usage and timing definitions](server/README.md#qwen-batch).
+Drop several files together: with a matching backend, adjacent Qwen/Auto jobs share one worker and reuse any loaded Qwen model. The worker exits when the queue drains, on failure, or when cancelled. Older backends use the original per-file path. To compare local models and collect timings, use the optional batch CLI. See [batch usage and timing definitions](server/README.md#qwen-batch).

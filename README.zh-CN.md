@@ -237,4 +237,4 @@ THIRD_PARTY_NOTICES.md
 
 ## 批量转写：让 Qwen 只加载一次
 
-新增离线命令行模式，在一批文件之间复用同一个 Qwen 模型。拖放界面、单文件 CLI 和 MCP 不变。见[用法与计时口径](server/README.md#qwen-batch)。
+一次拖入多份音视频：新版后端会让相邻的 Qwen／自动模式任务共用进程，已载入的 Qwen 模型无需重载。队列清空、取消或失败时释放进程；旧版后端仍按文件启动。对比本地模型、记录分阶段耗时请用批处理 CLI。见[用法与计时口径](server/README.md#qwen-batch)。

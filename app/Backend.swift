@@ -47,7 +47,7 @@ enum EngineCatalogLoader {
             let right = order[rhs.id] ?? 99
             return left == right ? lhs.id < rhs.id : left < right
         }
-        return EngineCatalog(modelsDir: payload.modelsDir, engines: engines)
+        return EngineCatalog(queueWorker: payload.queueWorker == true, modelsDir: payload.modelsDir, engines: engines)
     }
 }
 
@@ -85,6 +85,7 @@ final class TranscriptionRun {
     let arguments: [String]
 
     private let process = Process()
+    private let inputPipe: Pipe?
     private let stdoutPipe = Pipe()
     private let stderrPipe = Pipe()
     private let callbackQueue = DispatchQueue(label: "stt.run.callbacks")
@@ -97,7 +98,8 @@ final class TranscriptionRun {
     var onExit: ((Int32, String) -> Void)?
     var onProtocolError: ((String) -> Void)?
 
-    init(executable: String, arguments: [String]) {
+    init(executable: String, arguments: [String], interactive: Bool = false) {
+        inputPipe = interactive ? Pipe() : nil
         self.executable = executable
         self.arguments = arguments
     }
@@ -113,6 +115,15 @@ final class TranscriptionRun {
     func start() throws {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if let inputPipe {
+            let fd = inputPipe.fileHandleForWriting.fileDescriptor
+            // A worker may exit just before the next request. Report EPIPE rather
+            // than terminating the entire GUI with SIGPIPE.
+            guard fcntl(fd, F_SETNOSIGPIPE, 1) != -1 else {
+                throw BackendFailure(message: "cannot configure worker input")
+            }
+            process.standardInput = inputPipe
+        }
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
         do {
@@ -135,6 +146,23 @@ final class TranscriptionRun {
                 self.onExit?(status, tail)
             }
         }
+    }
+
+    var isWorker: Bool { inputPipe != nil }
+
+    func send(task: UUID, url: URL, engine: String) throws {
+        guard let inputPipe, process.isRunning else {
+            throw BackendFailure(message: "transcription worker exited")
+        }
+        var line = try JSONSerialization.data(withJSONObject: [
+            "task_id": task.uuidString, "audio_path": url.path, "engine": engine
+        ])
+        line.append(0x0A)
+        try inputPipe.fileHandleForWriting.write(contentsOf: line)
+    }
+
+    func finishInput() {
+        try? inputPipe?.fileHandleForWriting.close()
     }
 
     /// SIGINT: let the Python runner cancel and clean up.

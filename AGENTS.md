@@ -127,7 +127,7 @@ printed to stdout outside the JSON-RPC framing is a protocol bug; logs go to std
 
 ## GUI (v0.2)
 
-The SwiftUI app consumes `server.py --jsonl` and never parses `@@PROGRESS` or the
+The SwiftUI app consumes per-file `--cli --jsonl` or negotiated `--queue-worker` JSONL and never parses `@@PROGRESS` or the
 legacy JSON for live state.
 
 - `TranscriptionRun` reads stdout and stderr on separate queues with
@@ -164,8 +164,11 @@ legacy JSON for live state.
 
 Queue:
 
-- `AppModel` owns `[TranscriptionItem]`; exactly one `TranscriptionRun` at a time.
-  Starting the next item happens only after the current process exits.
+- `AppModel` owns `[TranscriptionItem]`; exactly one item transcribes at a time.
+  The queue-worker result (sent after task cleanup) is the handoff point for
+  adjacent Qwen/Auto items. On error/cancel, wait for actual process exit and
+  start fresh. Queue drain closes worker stdin; fall back to per-file CLI when
+  the catalog lacks `queue_worker: true`.
 - Each item captures its engine when added. Changing the picker updates only waiting
   items, so started/completed items keep the engine that produced their result.
 - `QueueLogic` is pure and unit-tested: dedupe by canonical path among non-terminal
@@ -188,7 +191,7 @@ There is deliberately no monolithic `index.json`. One corrupt manifest can be
 quarantined without losing every record; listing scans manifests (small, local) and
 sorts by `completed_at` with fractional-second ISO-8601. Writes use `Data.write(.atomic)`.
 
-- Only `completed` and `failed` tasks are written, after the backend process exits.
+- Only `completed` and `failed` tasks are written, after a worker result or backend exit.
   Cancelled/running tasks never create a success record.
 - Result file is written before the manifest; if the manifest write fails the result is
   removed. A completed manifest is immutable: retries/duplicate callbacks cannot

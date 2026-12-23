@@ -137,7 +137,9 @@ def main():
 
 
 def engines_cli() -> int:
-    sys.stdout.write(json.dumps(T.catalog(), ensure_ascii=False) + "\n")
+    catalog = T.catalog()
+    catalog["queue_worker"] = True
+    sys.stdout.write(json.dumps(catalog, ensure_ascii=False) + "\n")
     return 0
 
 
@@ -203,6 +205,86 @@ def _legacy_progress_emitter(task):
                 emit(0.35, event.label or "识别中")
 
     return sink
+
+
+def queue_worker() -> int:
+    """GUI-only serial JSONL transport. One runner is retained until EOF or failure."""
+    os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    # Keep stdout exclusively for protocol events, including when native libraries
+    # write to fd 1 instead of Python's sys.stdout. This is a dedicated CLI process.
+    sys.stdout.flush()
+    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1) as protocol:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        return _queue_worker_loop(sys.stdin, protocol)
+
+
+def _queue_worker_loop(requests, protocol) -> int:
+    active = None
+
+    def emit(row):
+        protocol.write(json.dumps(row, ensure_ascii=False) + "\n")
+        protocol.flush()
+
+    def on_sigint(_signum, _frame):
+        if active is None:
+            raise KeyboardInterrupt
+        active.cancel()
+
+    previous = signal.signal(signal.SIGINT, on_sigint)
+    try:
+        runner = T.TranscriptionRunner(T.build_engines())
+        for line in requests:
+            if not line.strip():
+                continue
+            task_id = None
+            try:
+                document = json.loads(line)
+                if not isinstance(document, dict):
+                    raise ValueError("request must be an object")
+                task_id = document.get("task_id")
+                path = document.get("audio_path")
+                engine = document.get("engine")
+                if not isinstance(task_id, str) or not task_id:
+                    task_id = None
+                    raise ValueError("task_id must be a nonempty string")
+                if not isinstance(path, str) or not path:
+                    raise ValueError("audio_path must be a nonempty string")
+                if engine not in ("auto", "qwen"):
+                    raise ValueError("engine must be auto or qwen")
+            except ValueError as error:
+                emit({"type": "error", "task_id": task_id,
+                      "code": "invalid_request", "message": str(error)})
+                return 1
+
+            request = T.TranscriptionRequest(path, engine=engine)
+            active = T.TranscriptionTask(request)
+            active.id = task_id
+
+            def on_event(event):
+                emit(event.to_dict())
+
+            try:
+                result = runner.run(request, task=active, event_sink=on_event)
+            except T.TranscriptionError as error:
+                emit({"type": "error", "task_id": task_id,
+                      "code": error.code, "message": error.message})
+                return 130 if error.code == "cancelled" else 1
+            except Exception as error:
+                # Includes cleanup failures not converted by the runner.
+                emit({"type": "error", "task_id": task_id,
+                      "code": "worker_failed", "message": str(error)})
+                return 1
+            finally:
+                active = None
+
+            # The runner has returned and removed its task's temporary directory.
+            # The GUI may send the next request as soon as it receives this result.
+            emit({"type": "result", "task_id": task_id, "result": result.to_dict()})
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def qwen_batch(argv) -> int:
@@ -333,6 +415,8 @@ def cli():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--queue-worker"]:
+        raise SystemExit(queue_worker())
     if sys.argv[1:2] == ["--qwen-batch"]:
         os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
         raise SystemExit(qwen_batch(sys.argv[2:]))
