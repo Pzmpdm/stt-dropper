@@ -69,6 +69,15 @@ final class LineBuffer {
     }
 }
 
+/// Holds the spawned process from the moment it starts, readable from
+/// any thread. The main-actor onStart hop can lag behind a Quit.
+final class ProcessBox {
+    private var process: Process?
+    private let lock = NSLock()
+    func set(_ p: Process) { lock.lock(); process = p; lock.unlock() }
+    var current: Process? { lock.lock(); defer { lock.unlock() }; return process }
+}
+
 @MainActor
 final class Model: ObservableObject {
     @Published var items: [Item] = []
@@ -83,13 +92,17 @@ final class Model: ObservableObject {
     /// Bumped on Clear/Cancel so a process that spawns after the cancel
     /// (onStart still queued on the main actor) gets killed on arrival.
     private var jobGeneration = 0
+    private var currentBox: ProcessBox?
 
     init() {
         // Quit must not orphan the Python transcription process.
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.terminateCurrentProcess() }
+            MainActor.assumeIsolated {
+                self?.jobGeneration += 1
+                self?.terminateCurrentProcess()
+            }
         }
     }
 
@@ -105,7 +118,10 @@ final class Model: ObservableObject {
     }
 
     private func terminateCurrentProcess() {
-        if let proc = currentProcess { Self.terminateTree(proc) }
+        // currentBox covers the spawn window before onStart reaches main.
+        if let proc = currentProcess ?? currentBox?.current {
+            Self.terminateTree(proc)
+        }
     }
 
     var runningName: String? { items.first(where: { $0.state == .running })?.url.lastPathComponent }
@@ -152,8 +168,11 @@ final class Model: ObservableObject {
         items[idx].startedAt = Date()
         currentID = id
         let generation = jobGeneration
+        let box = ProcessBox()
+        currentBox = box
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = Self.transcribe(url: url, engine: engine, onStart: { proc in
+                box.set(proc)
                 DispatchQueue.main.async {
                     if self.jobGeneration == generation, self.currentID == id {
                         self.currentProcess = proc
