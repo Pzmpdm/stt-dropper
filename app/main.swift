@@ -81,6 +81,26 @@ final class Model: ObservableObject {
     private var currentProcess: Process?
     private var currentID: UUID?
 
+    init() {
+        // Quit must not orphan the Python transcription process.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.terminateCurrentProcess() }
+        }
+    }
+
+    /// SIGTERM the transcription process tree (children first), if any.
+    private func terminateCurrentProcess() {
+        guard let proc = currentProcess, proc.isRunning else { return }
+        let killer = Process()
+        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        killer.arguments = ["-TERM", "-P", "\(proc.processIdentifier)"]
+        try? killer.run()
+        killer.waitUntilExit()
+        proc.terminate()
+    }
+
     var runningName: String? { items.first(where: { $0.state == .running })?.url.lastPathComponent }
 
     func add(_ urls: [URL]) {
@@ -90,6 +110,11 @@ final class Model: ObservableObject {
     }
 
     func clear() {
+        // Cancel the in-flight job explicitly; just dropping the items
+        // would leave the process running and silently discard its result.
+        terminateCurrentProcess()
+        currentProcess = nil
+        currentID = nil
         items.removeAll()
         isRunning = false
     }
@@ -159,18 +184,13 @@ final class Model: ObservableObject {
     }
 
     func cancel() {
-        guard let proc = currentProcess else { return }
+        guard currentProcess != nil else { return }
         if let id = currentID, let i = items.firstIndex(where: { $0.id == id }) {
             items[i].state = .failed
             items[i].error = "已取消"
             items[i].phase = "已取消"
         }
-        let killer = Process()
-        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        killer.arguments = ["-TERM", "-P", "\(proc.processIdentifier)"]
-        try? killer.run()
-        killer.waitUntilExit()
-        proc.terminate()
+        terminateCurrentProcess()
         currentProcess = nil
         currentID = nil
         isRunning = false
