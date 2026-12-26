@@ -80,6 +80,9 @@ final class Model: ObservableObject {
     var includeTimestamps = true
     private var currentProcess: Process?
     private var currentID: UUID?
+    /// Bumped on Clear/Cancel so a process that spawns after the cancel
+    /// (onStart still queued on the main actor) gets killed on arrival.
+    private var jobGeneration = 0
 
     init() {
         // Quit must not orphan the Python transcription process.
@@ -90,15 +93,19 @@ final class Model: ObservableObject {
         }
     }
 
-    /// SIGTERM the transcription process tree (children first), if any.
-    private func terminateCurrentProcess() {
-        guard let proc = currentProcess, proc.isRunning else { return }
+    /// SIGTERM a transcription process tree (children first).
+    nonisolated static func terminateTree(_ proc: Process) {
+        guard proc.isRunning else { return }
         let killer = Process()
         killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
         killer.arguments = ["-TERM", "-P", "\(proc.processIdentifier)"]
         try? killer.run()
         killer.waitUntilExit()
         proc.terminate()
+    }
+
+    private func terminateCurrentProcess() {
+        if let proc = currentProcess { Self.terminateTree(proc) }
     }
 
     var runningName: String? { items.first(where: { $0.state == .running })?.url.lastPathComponent }
@@ -112,6 +119,7 @@ final class Model: ObservableObject {
     func clear() {
         // Cancel the in-flight job explicitly; just dropping the items
         // would leave the process running and silently discard its result.
+        jobGeneration += 1
         terminateCurrentProcess()
         currentProcess = nil
         currentID = nil
@@ -143,10 +151,16 @@ final class Model: ObservableObject {
         items[idx].state = .running
         items[idx].startedAt = Date()
         currentID = id
+        let generation = jobGeneration
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = Self.transcribe(url: url, engine: engine, onStart: { proc in
                 DispatchQueue.main.async {
-                    if self.currentID == id { self.currentProcess = proc }
+                    if self.jobGeneration == generation, self.currentID == id {
+                        self.currentProcess = proc
+                    } else {
+                        // Cancelled while spawning: kill it before it orphans.
+                        Self.terminateTree(proc)
+                    }
                 }
             }) { f, label, picked in
                 if ProcessInfo.processInfo.environment["STT_DEBUG"] != nil {
@@ -184,6 +198,7 @@ final class Model: ObservableObject {
     }
 
     func cancel() {
+        jobGeneration += 1
         guard currentProcess != nil else { return }
         if let id = currentID, let i = items.firstIndex(where: { $0.id == id }) {
             items[i].state = .failed
