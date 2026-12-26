@@ -69,6 +69,15 @@ final class LineBuffer {
     }
 }
 
+/// Holds the spawned process from the moment it starts, readable from
+/// any thread. The main-actor onStart hop can lag behind a Quit.
+final class ProcessBox {
+    private var process: Process?
+    private let lock = NSLock()
+    func set(_ p: Process) { lock.lock(); process = p; lock.unlock() }
+    var current: Process? { lock.lock(); defer { lock.unlock() }; return process }
+}
+
 @MainActor
 final class Model: ObservableObject {
     @Published var items: [Item] = []
@@ -80,6 +89,40 @@ final class Model: ObservableObject {
     var includeTimestamps = true
     private var currentProcess: Process?
     private var currentID: UUID?
+    /// Bumped on Clear/Cancel so a process that spawns after the cancel
+    /// (onStart still queued on the main actor) gets killed on arrival.
+    private var jobGeneration = 0
+    private var currentBox: ProcessBox?
+
+    init() {
+        // Quit must not orphan the Python transcription process.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.jobGeneration += 1
+                self?.terminateCurrentProcess()
+            }
+        }
+    }
+
+    /// SIGTERM a transcription process tree (children first).
+    nonisolated static func terminateTree(_ proc: Process) {
+        guard proc.isRunning else { return }
+        let killer = Process()
+        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        killer.arguments = ["-TERM", "-P", "\(proc.processIdentifier)"]
+        try? killer.run()
+        killer.waitUntilExit()
+        proc.terminate()
+    }
+
+    private func terminateCurrentProcess() {
+        // currentBox covers the spawn window before onStart reaches main.
+        if let proc = currentProcess ?? currentBox?.current {
+            Self.terminateTree(proc)
+        }
+    }
 
     var runningName: String? { items.first(where: { $0.state == .running })?.url.lastPathComponent }
 
@@ -90,6 +133,12 @@ final class Model: ObservableObject {
     }
 
     func clear() {
+        // Cancel the in-flight job explicitly; just dropping the items
+        // would leave the process running and silently discard its result.
+        jobGeneration += 1
+        terminateCurrentProcess()
+        currentProcess = nil
+        currentID = nil
         items.removeAll()
         isRunning = false
     }
@@ -118,10 +167,19 @@ final class Model: ObservableObject {
         items[idx].state = .running
         items[idx].startedAt = Date()
         currentID = id
+        let generation = jobGeneration
+        let box = ProcessBox()
+        currentBox = box
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = Self.transcribe(url: url, engine: engine, onStart: { proc in
+                box.set(proc)
                 DispatchQueue.main.async {
-                    if self.currentID == id { self.currentProcess = proc }
+                    if self.jobGeneration == generation, self.currentID == id {
+                        self.currentProcess = proc
+                    } else {
+                        // Cancelled while spawning: kill it before it orphans.
+                        Self.terminateTree(proc)
+                    }
                 }
             }) { f, label, picked in
                 if ProcessInfo.processInfo.environment["STT_DEBUG"] != nil {
@@ -159,18 +217,14 @@ final class Model: ObservableObject {
     }
 
     func cancel() {
-        guard let proc = currentProcess else { return }
+        jobGeneration += 1
+        guard currentProcess != nil else { return }
         if let id = currentID, let i = items.firstIndex(where: { $0.id == id }) {
             items[i].state = .failed
             items[i].error = "已取消"
             items[i].phase = "已取消"
         }
-        let killer = Process()
-        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        killer.arguments = ["-TERM", "-P", "\(proc.processIdentifier)"]
-        try? killer.run()
-        killer.waitUntilExit()
-        proc.terminate()
+        terminateCurrentProcess()
         currentProcess = nil
         currentID = nil
         isRunning = false
